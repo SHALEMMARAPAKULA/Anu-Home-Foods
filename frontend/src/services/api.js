@@ -1,11 +1,11 @@
 // =======================================================
 // ANU HOME FOODS - Frontend API Service Layer
-// Connects to Express REST API via same-origin /api (or VITE_API_BASE_URL)
+// Connects dynamically to Express REST API at http://localhost:5000/api
 // =======================================================
 
 import { PRODUCTS, CATEGORIES } from '../data/products';
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '/api';
+const API_BASE_URL = 'http://localhost:5000/api';
 
 const getAuthHeaders = (token) => {
   const headers = { 'Content-Type': 'application/json' };
