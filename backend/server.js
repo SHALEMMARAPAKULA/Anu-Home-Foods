@@ -55,15 +55,19 @@ app.use((err, req, res, next) => {
   });
 });
 
-// Start Server
-const server = app.listen(PORT, () => {
-  console.log(`🌶️ ANU HOME FOODS REST API Server running on port http://localhost:${PORT}`);
-});
+// Start Server locally (Vercel handles the exported Express app directly)
+if (!process.env.VERCEL) {
+  const server = app.listen(PORT, () => {
+    console.log(`🌶️ ANU HOME FOODS REST API Server running on port http://localhost:${PORT}`);
+  });
 
-server.on('error', (err) => {
-  if (err.code === 'EADDRINUSE') {
-    console.error(`❌ Port ${PORT} is already in use. Stop the existing process or set a different PORT.`);
-    process.exit(1);
-  }
-  throw err;
-});
+  server.on('error', (err) => {
+    if (err.code === 'EADDRINUSE') {
+      console.error(`❌ Port ${PORT} is already in use. Stop the existing process or set a different PORT.`);
+      process.exit(1);
+    }
+    throw err;
+  });
+}
+
+export default app;
