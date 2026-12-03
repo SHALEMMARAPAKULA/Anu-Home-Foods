@@ -256,47 +256,73 @@ export const CARTS_DB = [];
 export const WISHLIST_DB = [];
 export const NOTIFICATIONS_DB = [];
 
-// MySQL Connection Pool Setup
+// MySQL Connection Pool Setup (supports Railway/cloud DATABASE_URL or DB_*/MYSQL* vars)
 let dbPool = null;
 let cartSchemaChecked = false;
 
-try {
-  const pool = mysql.createPool({
-    host: process.env.DB_HOST || 'localhost',
-    port: process.env.DB_PORT || 3306,
-    user: process.env.DB_USER || 'root',
-    password: process.env.DB_PASSWORD || '',
-    database: process.env.DB_NAME || 'anu_home_foods',
+const buildPoolConfig = () => {
+  const sslOption = process.env.DB_SSL === 'true' ? { rejectUnauthorized: false } : undefined;
+  const connectionUrl = process.env.DATABASE_URL || process.env.MYSQL_PUBLIC_URL || process.env.MYSQL_URL;
+
+  if (connectionUrl) {
+    return {
+      uri: connectionUrl,
+      waitForConnections: true,
+      connectionLimit: 10,
+      queueLimit: 0,
+      connectTimeout: 5000,
+      ...(sslOption ? { ssl: sslOption } : {})
+    };
+  }
+
+  return {
+    host: process.env.DB_HOST || process.env.MYSQLHOST || 'localhost',
+    port: Number(process.env.DB_PORT || process.env.MYSQLPORT || 3306),
+    user: process.env.DB_USER || process.env.MYSQLUSER || 'root',
+    password: process.env.DB_PASSWORD || process.env.MYSQLPASSWORD || '',
+    database: process.env.DB_NAME || process.env.MYSQLDATABASE || 'anu_home_foods',
     waitForConnections: true,
     connectionLimit: 10,
     queueLimit: 0,
-    connectTimeout: 2000
-  });
+    connectTimeout: 5000,
+    ...(sslOption ? { ssl: sslOption } : {})
+  };
+};
 
-  pool.getConnection()
-    .then(async (conn) => {
-      dbPool = pool;
-      console.log('✅ MySQL Database Connected successfully');
-      if (!cartSchemaChecked) {
-        cartSchemaChecked = true;
-        try {
-          await conn.execute(`ALTER TABLE cart_items ADD COLUMN selected_weight VARCHAR(20) DEFAULT '500g'`);
-        } catch {
-          // column may already exist
-        }
+const initDbPool = async () => {
+  let pool = null;
+  try {
+    pool = mysql.createPool(buildPoolConfig());
+    const conn = await pool.getConnection();
+    dbPool = pool;
+    console.log('✅ MySQL Database Connected successfully');
+
+    if (!cartSchemaChecked) {
+      cartSchemaChecked = true;
+      try {
+        await conn.execute(`ALTER TABLE cart_items ADD COLUMN selected_weight VARCHAR(20) DEFAULT '500g'`);
+      } catch {
+        // column may already exist
       }
-      conn.release();
-    })
-    .catch((err) => {
-      dbPool = null;
-      const reason = err?.message || err?.code || 'connection refused';
-      console.log(`ℹ️ MySQL unavailable (${reason}) — using in-memory fallback store.`);
-      pool.end().catch(() => {});
-    });
-} catch {
-  dbPool = null;
-  console.log('ℹ️ Could not initialize MySQL pool — using in-memory fallback store.');
-}
+    }
+    conn.release();
+  } catch (err) {
+    dbPool = null;
+    if (pool) {
+      await pool.end().catch(() => {});
+    }
+    const reason = err?.message || err?.code || 'connection refused';
+    console.log(`ℹ️ MySQL unavailable (${reason}) — using in-memory fallback store.`);
+  }
+  return dbPool;
+};
+
+const dbInitPromise = initDbPool();
+
+export const ensureDb = async () => {
+  await dbInitPromise;
+  return dbPool;
+};
 
 export const getDb = () => dbPool;
 
@@ -319,7 +345,7 @@ export const sanitizeUser = (user) => {
 
 export const findUserByEmail = async (email) => {
   const normalizedEmail = email ? email.trim().toLowerCase() : '';
-  if (dbPool) {
+  if (await ensureDb()) {
     try {
       const [rows] = await dbPool.execute(`SELECT * FROM users WHERE LOWER(email) = ?`, [normalizedEmail]);
       if (rows.length > 0) return rows[0];
@@ -332,7 +358,7 @@ export const findUserByEmail = async (email) => {
 
 export const findUserById = async (id) => {
   const numericId = Number(id);
-  if (dbPool) {
+  if (await ensureDb()) {
     try {
       const [rows] = await dbPool.execute(`SELECT * FROM users WHERE id = ?`, [numericId]);
       if (rows.length > 0) return rows[0];
@@ -356,7 +382,7 @@ export const createUserInDb = async (userData) => {
     created_at: new Date().toISOString()
   };
 
-  if (dbPool) {
+  if (await ensureDb()) {
     try {
       const [res] = await dbPool.execute(
         `INSERT INTO users (name, email, password_hash, phone, role, is_active) VALUES (?, ?, ?, ?, ?, TRUE)`,
@@ -375,7 +401,7 @@ export const createUserInDb = async (userData) => {
 
 export const updateLastLogin = async (userId) => {
   const now = new Date().toISOString();
-  if (dbPool) {
+  if (await ensureDb()) {
     try {
       await dbPool.execute(`UPDATE users SET last_login_at = NOW() WHERE id = ?`, [userId]);
     } catch (err) {
@@ -390,7 +416,7 @@ export const updateLastLogin = async (userId) => {
 };
 
 export const updateUserProfile = async (userId, { name, phone }) => {
-  if (dbPool) {
+  if (await ensureDb()) {
     try {
       await dbPool.execute(`UPDATE users SET name = ?, phone = ? WHERE id = ?`, [name, phone || null, userId]);
       const [rows] = await dbPool.execute(`SELECT * FROM users WHERE id = ?`, [userId]);
@@ -410,7 +436,7 @@ export const updateUserProfile = async (userId, { name, phone }) => {
 
 export const updateUserStatus = async (userId, isActive) => {
   const activeVal = isActive ? 1 : 0;
-  if (dbPool) {
+  if (await ensureDb()) {
     try {
       await dbPool.execute(`UPDATE users SET is_active = ? WHERE id = ?`, [activeVal, userId]);
       const [rows] = await dbPool.execute(`SELECT * FROM users WHERE id = ?`, [userId]);
@@ -431,7 +457,7 @@ export const updateUserStatus = async (userId, isActive) => {
 // 2. Products & Variants Repository
 // =======================================================
 export const getAllProductsFromDb = async () => {
-  if (dbPool) {
+  if (await ensureDb()) {
     try {
       const [products] = await dbPool.execute(`SELECT * FROM products WHERE is_active = TRUE`);
       for (const p of products) {
@@ -465,7 +491,7 @@ const formatCartItems = (rawItems) => {
 export const getUserActiveCartFromDb = async (userId) => {
   const numericUserId = Number(userId);
 
-  if (dbPool) {
+  if (await ensureDb()) {
     try {
       let [carts] = await dbPool.execute(`SELECT * FROM carts WHERE user_id = ? AND status = 'ACTIVE'`, [numericUserId]);
       let cart = carts[0];
@@ -499,7 +525,7 @@ export const saveUserCartToDb = async (userId, items = []) => {
   const numericUserId = Number(userId);
   const formattedItems = formatCartItems(items);
 
-  if (dbPool) {
+  if (await ensureDb()) {
     try {
       let [carts] = await dbPool.execute(`SELECT * FROM carts WHERE user_id = ? AND status = 'ACTIVE'`, [numericUserId]);
       let cart = carts[0];
@@ -561,7 +587,7 @@ export const mergeUserCartInDb = async (userId, guestItems = []) => {
 
 export const clearUserCartInDb = async (userId) => {
   const numericUserId = Number(userId);
-  if (dbPool) {
+  if (await ensureDb()) {
     try {
       const [carts] = await dbPool.execute(`SELECT * FROM carts WHERE user_id = ? AND status = 'ACTIVE'`, [numericUserId]);
       if (carts.length > 0) {
@@ -584,7 +610,7 @@ export const clearUserCartInDb = async (userId) => {
 // 4. Wishlist Repository
 // =======================================================
 export const getUserWishlistFromDb = async (userId) => {
-  if (dbPool) {
+  if (await ensureDb()) {
     try {
       const [rows] = await dbPool.execute(
         `SELECT w.*, p.name, p.base_price, p.image_url FROM wishlist w JOIN products p ON w.product_id = p.id WHERE w.user_id = ?`,
@@ -599,7 +625,7 @@ export const getUserWishlistFromDb = async (userId) => {
 };
 
 export const toggleWishlistItemInDb = async (userId, productId) => {
-  if (dbPool) {
+  if (await ensureDb()) {
     try {
       const [rows] = await dbPool.execute(`SELECT * FROM wishlist WHERE user_id = ? AND product_id = ?`, [userId, productId]);
       if (rows.length > 0) {
@@ -628,7 +654,7 @@ export const toggleWishlistItemInDb = async (userId, productId) => {
 // 5. Orders & Order Items Repository
 // =======================================================
 export const saveOrder = async (orderData) => {
-  if (dbPool) {
+  if (await ensureDb()) {
     try {
       await dbPool.execute(
         `INSERT INTO orders 
@@ -680,7 +706,7 @@ export const saveOrder = async (orderData) => {
 };
 
 export const getOrderByIdFromDb = async (orderId) => {
-  if (dbPool) {
+  if (await ensureDb()) {
     try {
       const [orders] = await dbPool.execute(`SELECT * FROM orders WHERE order_id = ?`, [orderId]);
       if (orders.length > 0) {
@@ -697,7 +723,7 @@ export const getOrderByIdFromDb = async (orderId) => {
 };
 
 export const updateOrderPaymentStatusInDb = async (orderId, paymentStatus, orderStatus = null) => {
-  if (dbPool) {
+  if (await ensureDb()) {
     try {
       if (orderStatus) {
         await dbPool.execute(
@@ -723,7 +749,7 @@ export const updateOrderPaymentStatusInDb = async (orderId, paymentStatus, order
 };
 
 export const updateOrderStatusInDb = async (orderId, orderStatus, estimatedDelivery = null) => {
-  if (dbPool) {
+  if (await ensureDb()) {
     try {
       if (estimatedDelivery) {
         await dbPool.execute(
@@ -749,7 +775,7 @@ export const updateOrderStatusInDb = async (orderId, orderStatus, estimatedDeliv
 };
 
 export const getAllOrdersFromDb = async () => {
-  if (dbPool) {
+  if (await ensureDb()) {
     try {
       const [orders] = await dbPool.execute(`SELECT * FROM orders ORDER BY created_at DESC`);
       for (const order of orders) {
@@ -775,7 +801,7 @@ export const getAllOrdersFromDb = async () => {
 // 6. Payments Reconciliation Repository
 // =======================================================
 export const savePaymentRecord = async (paymentData) => {
-  if (dbPool) {
+  if (await ensureDb()) {
     try {
       await dbPool.execute(
         `INSERT INTO payments 
@@ -817,7 +843,7 @@ export const savePaymentRecord = async (paymentData) => {
 };
 
 export const getPaymentByGatewayOrderId = async (gatewayOrderId) => {
-  if (dbPool) {
+  if (await ensureDb()) {
     try {
       const [rows] = await dbPool.execute(`SELECT * FROM payments WHERE gateway_order_id = ?`, [gatewayOrderId]);
       if (rows.length > 0) return rows[0];
@@ -829,7 +855,7 @@ export const getPaymentByGatewayOrderId = async (gatewayOrderId) => {
 };
 
 export const getPaymentByOrderId = async (orderId) => {
-  if (dbPool) {
+  if (await ensureDb()) {
     try {
       const [rows] = await dbPool.execute(`SELECT * FROM payments WHERE order_id = ? ORDER BY id DESC`, [orderId]);
       if (rows.length > 0) return rows[0];
@@ -844,7 +870,7 @@ export const getPaymentByOrderId = async (orderId) => {
 // 7. Delivery Zones Repository
 // =======================================================
 export const getDeliveryZoneByPincode = async (pincode) => {
-  if (dbPool) {
+  if (await ensureDb()) {
     try {
       const [rows] = await dbPool.execute(`SELECT * FROM delivery_zones WHERE pincode = ? AND is_active = TRUE`, [pincode]);
       if (rows.length > 0) return rows[0];
@@ -859,7 +885,7 @@ export const getDeliveryZoneByPincode = async (pincode) => {
 // 8. Notifications Repository
 // =======================================================
 export const getUserNotificationsFromDb = async (userId) => {
-  if (dbPool) {
+  if (await ensureDb()) {
     try {
       const [rows] = await dbPool.execute(`SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC`, [userId]);
       return rows;
@@ -871,7 +897,7 @@ export const getUserNotificationsFromDb = async (userId) => {
 };
 
 export const createNotificationInDb = async (notificationData) => {
-  if (dbPool) {
+  if (await ensureDb()) {
     try {
       await dbPool.execute(
         `INSERT INTO notifications (user_id, order_id, type, title, message) VALUES (?, ?, ?, ?, ?)`,
