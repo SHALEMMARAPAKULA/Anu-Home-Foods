@@ -5,6 +5,7 @@
 import express from 'express';
 import cors from 'cors';
 import dotenv from 'dotenv';
+import { ensureDb } from './config/db.js';
 import productRoutes from './routes/productRoutes.js';
 import orderRoutes from './routes/orderRoutes.js';
 import authRoutes from './routes/authRoutes.js';
@@ -28,10 +29,12 @@ app.get('/', (req, res) => {
   });
 });
 
-app.get('/api/health', (req, res) => {
+app.get('/api/health', async (req, res) => {
+  const pool = await ensureDb();
   res.json({
     status: 'OK',
     app: 'ANU HOME FOODS REST API',
+    database: pool ? 'mysql' : 'in-memory',
     timestamp: new Date().toISOString()
   });
 });
