@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { Mail, Lock } from 'lucide-react';
+import { Link, useNavigate, useLocation } from 'react-router-dom';
+import { Mail, Lock, AlertCircle, ArrowRight } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import '../styles/auth.css';
 
@@ -8,19 +8,32 @@ const Login = () => {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
   const { login } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
+
+  const from = location.state?.from?.pathname || '/profile';
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!email || !password) {
-      setError('Please enter both email and password.');
+    setError('');
+
+    const trimmedEmail = email.trim().toLowerCase();
+    if (!trimmedEmail || !password) {
+      setError('Please enter both email address and password.');
       return;
     }
 
-    const res = await login({ email, password });
+    setIsSubmitting(true);
+    const res = await login({ email: trimmedEmail, password });
+    setIsSubmitting(false);
+
     if (res.success) {
-      navigate('/shop');
+      navigate(from, { replace: true });
+    } else {
+      setError(res.message || 'Login failed. Please check your credentials.');
     }
   };
 
@@ -33,24 +46,29 @@ const Login = () => {
         </div>
 
         <h1 className="auth-title">Welcome Back</h1>
-        <p className="auth-subtitle">Sign in to your account to manage your pickle orders</p>
+        <p className="auth-subtitle">Sign in to your account to manage your orders & profile</p>
 
         {error && (
-          <div style={{ background: 'rgba(184, 24, 32, 0.1)', color: 'var(--chili-red)', padding: '10px', borderRadius: '4px', fontSize: '0.88rem', marginBottom: '15px' }}>
-            {error}
+          <div style={{
+            background: 'rgba(184, 24, 32, 0.1)',
+            color: 'var(--chili-red)',
+            padding: '12px',
+            borderRadius: '6px',
+            fontSize: '0.88rem',
+            marginBottom: '20px',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+            textAlign: 'left'
+          }}>
+            <AlertCircle size={18} style={{ flexShrink: 0 }} />
+            <span>{error}</span>
           </div>
         )}
 
-        <button className="btn-google" type="button" onClick={() => login({ email: 'user@anuhomefoods.com' }).then(() => navigate('/shop'))}>
-          <img src="https://www.gstatic.com/firebasejs/ui/2.0.0/images/auth/google.svg" alt="Google" style={{ width: '18px', height: '18px' }} />
-          Continue with Google
-        </button>
-
-        <div className="divider-text">OR SIGN IN WITH EMAIL</div>
-
         <form onSubmit={handleSubmit}>
           <div className="form-group" style={{ textAlign: 'left' }}>
-            <label className="form-label">Email Address</label>
+            <label className="form-label">Email Address *</label>
             <div style={{ position: 'relative' }}>
               <Mail size={18} color="#888" style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' }} />
               <input
@@ -66,7 +84,7 @@ const Login = () => {
           </div>
 
           <div className="form-group" style={{ textAlign: 'left' }}>
-            <label className="form-label">Password</label>
+            <label className="form-label">Password *</label>
             <div style={{ position: 'relative' }}>
               <Lock size={18} color="#888" style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' }} />
               <input
@@ -81,17 +99,19 @@ const Login = () => {
             </div>
           </div>
 
-          <div style={{ textAlign: 'right', marginBottom: '20px' }}>
-            <a href="#forgot" style={{ fontSize: '0.85rem', color: 'var(--chili-red)' }}>Forgot Password?</a>
-          </div>
-
-          <button type="submit" className="btn-primary-gradient" style={{ width: '100%', padding: '12px', justifyContent: 'center' }}>
-            Sign In to Account
+          <button
+            type="submit"
+            disabled={isSubmitting}
+            className="btn-primary-gradient"
+            style={{ width: '100%', padding: '12px', justifyContent: 'center', marginTop: '10px' }}
+          >
+            {isSubmitting ? 'Signing In...' : 'Sign In to Account'}
+            {!isSubmitting && <ArrowRight size={18} style={{ marginLeft: '8px' }} />}
           </button>
         </form>
 
-        <div className="auth-footer-link">
-          Don't have an account? <Link to="/register">Create Account</Link>
+        <div className="auth-footer-link" style={{ marginTop: '25px' }}>
+          Don't have an account? <Link to="/register" state={{ from: location.state?.from }}>Create Account</Link>
         </div>
       </div>
     </div>
