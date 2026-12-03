@@ -1,11 +1,50 @@
 // =======================================================
 // ANU HOME FOODS - Frontend API Service Layer
-// Connects dynamically to Express REST API at http://localhost:5000/api
+// Connects to Express REST API via /api (or VITE_API_BASE_URL)
 // =======================================================
 
 import { PRODUCTS, CATEGORIES } from '../data/products';
 
-const API_BASE_URL = 'http://localhost:5000/api';
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '/api';
+const REQUEST_TIMEOUT_MS = 4000;
+
+const fetchWithTimeout = async (url, options = {}, timeoutMs = REQUEST_TIMEOUT_MS) => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+const filterAndSortLocalProducts = ({ category = 'all', search = '', sortBy = 'featured', priceRange = 2000 }) => {
+  let result = [...PRODUCTS];
+  if (category && category !== 'all') {
+    result = result.filter(p => p.category === category || p.subcategory === category);
+  }
+  if (search) {
+    const q = search.toLowerCase();
+    result = result.filter(p =>
+      p.name.toLowerCase().includes(q) ||
+      p.shortDescription.toLowerCase().includes(q) ||
+      (p.ingredients && p.ingredients.toLowerCase().includes(q))
+    );
+  }
+  result = result.filter(p => p.price <= priceRange);
+
+  if (sortBy === 'price-low') {
+    result.sort((a, b) => a.price - b.price);
+  } else if (sortBy === 'price-high') {
+    result.sort((a, b) => b.price - a.price);
+  } else if (sortBy === 'rating') {
+    result.sort((a, b) => b.rating - a.rating);
+  } else if (sortBy === 'bestseller') {
+    result.sort((a, b) => Number(Boolean(b.isBestSeller)) - Number(Boolean(a.isBestSeller)));
+  }
+
+  return result;
+};
 
 const getAuthHeaders = (token) => {
   const headers = { 'Content-Type': 'application/json' };
@@ -20,50 +59,46 @@ export const api = {
   // Fetch products from backend REST API
   getProducts: async ({ category = 'all', search = '', sortBy = 'featured', priceRange = 2000 } = {}) => {
     try {
-      const queryParams = new URLSearchParams({ category, search, sortBy });
-      const res = await fetch(`${API_BASE_URL}/products?${queryParams}`);
+      const queryParams = new URLSearchParams({ category, search, sortBy, priceRange: String(priceRange) });
+      const res = await fetchWithTimeout(`${API_BASE_URL}/products?${queryParams}`);
       if (res.ok) {
         const json = await res.json();
-        const filtered = json.data.filter(p => p.price <= priceRange);
-        return { success: true, count: filtered.length, data: filtered };
+        if (json && Array.isArray(json.data)) {
+          const filtered = json.data.filter(p => p.price <= priceRange);
+          return { success: true, count: filtered.length, data: filtered };
+        }
       }
-    } catch (err) {
-      console.warn('Backend REST API offline, using local repository fallback.');
+    } catch {
+      // Fall back to local catalog when API is offline or timed out
     }
 
-    let result = [...PRODUCTS];
-    if (category && category !== 'all') {
-      result = result.filter(p => p.category === category);
-    }
-    if (search) {
-      const q = search.toLowerCase();
-      result = result.filter(p => p.name.toLowerCase().includes(q) || p.shortDescription.toLowerCase().includes(q));
-    }
-    result = result.filter(p => p.price <= priceRange);
+    const result = filterAndSortLocalProducts({ category, search, sortBy, priceRange });
     return { success: true, count: result.length, data: result };
   },
 
   getBestsellers: async () => {
     try {
-      const res = await fetch(`${API_BASE_URL}/products/bestsellers`);
+      const res = await fetchWithTimeout(`${API_BASE_URL}/products/bestsellers`);
       if (res.ok) {
         const json = await res.json();
-        return json.data;
+        if (json && Array.isArray(json.data)) {
+          return json.data;
+        }
       }
-    } catch (err) {
-      console.warn('Backend REST API offline, using local repository fallback.');
+    } catch {
+      // Fall back to local catalog when API is offline
     }
     return PRODUCTS.filter(p => p.isBestSeller);
   },
 
   getProductById: async (id) => {
     try {
-      const res = await fetch(`${API_BASE_URL}/products/${id}`);
+      const res = await fetchWithTimeout(`${API_BASE_URL}/products/${id}`);
       if (res.ok) {
         return await res.json();
       }
-    } catch (err) {
-      console.warn('Backend REST API offline, using local repository fallback.');
+    } catch {
+      // Fall back to local catalog when API is offline
     }
     const product = PRODUCTS.find(p => p.id === id);
     return product ? { success: true, data: product } : { success: false, message: 'Product not found' };
@@ -76,7 +111,7 @@ export const api = {
   placeOrder: async (orderData) => {
     try {
       const token = localStorage.getItem('anu_foods_token');
-      const res = await fetch(`${API_BASE_URL}/orders`, {
+      const res = await fetchWithTimeout(`${API_BASE_URL}/orders`, {
         method: 'POST',
         headers: getAuthHeaders(token),
         body: JSON.stringify(orderData)
@@ -84,8 +119,8 @@ export const api = {
       if (res.ok) {
         return await res.json();
       }
-    } catch (err) {
-      console.warn('Backend REST API offline, using local repository order placement fallback.');
+    } catch {
+      // Fall back to local order confirmation when API is offline
     }
 
     return {
@@ -102,7 +137,7 @@ export const api = {
   // Register User
   registerUser: async (userData) => {
     try {
-      const res = await fetch(`${API_BASE_URL}/auth/register`, {
+      const res = await fetchWithTimeout(`${API_BASE_URL}/auth/register`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(userData)
@@ -112,8 +147,7 @@ export const api = {
         return { success: false, message: data.message || 'Registration failed' };
       }
       return data;
-    } catch (err) {
-      console.warn('Backend REST API offline for registration:', err);
+    } catch {
       return {
         success: false,
         message: 'Cannot connect to server. Please check backend connection.'
@@ -124,7 +158,7 @@ export const api = {
   // Login User
   loginUser: async (credentials) => {
     try {
-      const res = await fetch(`${API_BASE_URL}/auth/login`, {
+      const res = await fetchWithTimeout(`${API_BASE_URL}/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(credentials)
@@ -134,8 +168,7 @@ export const api = {
         return { success: false, message: data.message || 'Login failed' };
       }
       return data;
-    } catch (err) {
-      console.warn('Backend REST API offline for login:', err);
+    } catch {
       return {
         success: false,
         message: 'Cannot connect to server. Please check backend connection.'
@@ -146,7 +179,7 @@ export const api = {
   // Get Current Authenticated User Session (/api/auth/me)
   getCurrentUser: async (token) => {
     try {
-      const res = await fetch(`${API_BASE_URL}/auth/me`, {
+      const res = await fetchWithTimeout(`${API_BASE_URL}/auth/me`, {
         method: 'GET',
         headers: getAuthHeaders(token)
       });
@@ -155,8 +188,7 @@ export const api = {
         return { success: false, message: data.message || 'Session invalid' };
       }
       return data;
-    } catch (err) {
-      console.warn('Backend REST API offline for me endpoint:', err);
+    } catch {
       return { success: false, message: 'Server unreachable' };
     }
   },
@@ -164,12 +196,12 @@ export const api = {
   // Logout User
   logoutUser: async (token) => {
     try {
-      const res = await fetch(`${API_BASE_URL}/auth/logout`, {
+      const res = await fetchWithTimeout(`${API_BASE_URL}/auth/logout`, {
         method: 'POST',
         headers: getAuthHeaders(token)
       });
       return await res.json();
-    } catch (err) {
+    } catch {
       return { success: true, message: 'Logged out locally' };
     }
   },
@@ -177,7 +209,7 @@ export const api = {
   // Update Profile
   updateProfile: async (profileData, token) => {
     try {
-      const res = await fetch(`${API_BASE_URL}/auth/profile`, {
+      const res = await fetchWithTimeout(`${API_BASE_URL}/auth/profile`, {
         method: 'PUT',
         headers: getAuthHeaders(token),
         body: JSON.stringify(profileData)
@@ -187,7 +219,7 @@ export const api = {
         return { success: false, message: data.message || 'Failed to update profile' };
       }
       return data;
-    } catch (err) {
+    } catch {
       return { success: false, message: 'Server unreachable' };
     }
   },
@@ -195,7 +227,7 @@ export const api = {
   // Toggle Account Activation / Deactivation Status
   toggleAccountStatus: async (isActive, token) => {
     try {
-      const res = await fetch(`${API_BASE_URL}/auth/status`, {
+      const res = await fetchWithTimeout(`${API_BASE_URL}/auth/status`, {
         method: 'PUT',
         headers: getAuthHeaders(token),
         body: JSON.stringify({ is_active: isActive })
@@ -205,7 +237,7 @@ export const api = {
         return { success: false, message: data.message || 'Failed to update account status' };
       }
       return data;
-    } catch (err) {
+    } catch {
       return { success: false, message: 'Server unreachable' };
     }
   },
@@ -215,22 +247,22 @@ export const api = {
   // -------------------------------------------------------
   getCart: async (token) => {
     try {
-      const res = await fetch(`${API_BASE_URL}/cart`, {
+      const res = await fetchWithTimeout(`${API_BASE_URL}/cart`, {
         method: 'GET',
         headers: getAuthHeaders(token)
       });
       if (res.ok) {
         return await res.json();
       }
-    } catch (err) {
-      console.warn('Backend REST API offline for cart fetch.');
+    } catch {
+      // Fall back to local cart storage when API is offline
     }
     return { success: false };
   },
 
   syncCart: async (items, token) => {
     try {
-      const res = await fetch(`${API_BASE_URL}/cart/sync`, {
+      const res = await fetchWithTimeout(`${API_BASE_URL}/cart/sync`, {
         method: 'POST',
         headers: getAuthHeaders(token),
         body: JSON.stringify({ items })
@@ -238,15 +270,15 @@ export const api = {
       if (res.ok) {
         return await res.json();
       }
-    } catch (err) {
-      console.warn('Backend REST API offline for cart sync.');
+    } catch {
+      // Local storage already persisted in CartContext
     }
     return { success: false };
   },
 
   mergeCart: async (guestItems, token) => {
     try {
-      const res = await fetch(`${API_BASE_URL}/cart/merge`, {
+      const res = await fetchWithTimeout(`${API_BASE_URL}/cart/merge`, {
         method: 'POST',
         headers: getAuthHeaders(token),
         body: JSON.stringify({ guestItems })
@@ -254,23 +286,23 @@ export const api = {
       if (res.ok) {
         return await res.json();
       }
-    } catch (err) {
-      console.warn('Backend REST API offline for cart merge.');
+    } catch {
+      // Fall back to local cart merge in CartContext
     }
     return { success: false };
   },
 
   clearCart: async (token) => {
     try {
-      const res = await fetch(`${API_BASE_URL}/cart`, {
+      const res = await fetchWithTimeout(`${API_BASE_URL}/cart`, {
         method: 'DELETE',
         headers: getAuthHeaders(token)
       });
       if (res.ok) {
         return await res.json();
       }
-    } catch (err) {
-      console.warn('Backend REST API offline for cart clear.');
+    } catch {
+      // Local storage already cleared in CartContext
     }
     return { success: false };
   }

@@ -36,14 +36,15 @@ const Shop = () => {
   }, [urlSearch]);
 
   useEffect(() => {
-    const fetchFilteredProducts = async () => {
-      setLoading(true);
-      if (urlWishlist) {
-        setProducts(wishlist);
-        setLoading(false);
-        return;
-      }
+    let cancelled = false;
 
+    if (urlWishlist) {
+      setProducts(wishlist);
+      setLoading(false);
+      return;
+    }
+
+    const timer = setTimeout(async () => {
       const res = await api.getProducts({
         category: selectedCategory,
         search: searchTerm,
@@ -51,13 +52,18 @@ const Shop = () => {
         sortBy
       });
 
-      if (res.success) {
-        setProducts(res.data);
+      if (!cancelled) {
+        if (res.success) {
+          setProducts(res.data);
+        }
+        setLoading(false);
       }
-      setLoading(false);
-    };
+    }, 150);
 
-    fetchFilteredProducts();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [selectedCategory, searchTerm, priceLimit, sortBy, urlWishlist, wishlist]);
 
   const resetFilters = () => {

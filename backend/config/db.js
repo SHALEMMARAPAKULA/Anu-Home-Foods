@@ -12,147 +12,240 @@ dotenv.config();
 export const PRODUCTS_DB = [
   {
     id: 'andhra-mango-pickle',
-    name: 'Andhra Avakaya Mango Pickle',
-    category: 'veg',
+    name: 'Andhra Cut Mango Pickle (Avakaya)',
+    category: 'veg-pickles',
+    categoryName: 'Veg Pickles',
+    subcategory: 'traditional-pickles',
     price: 299,
     oldPrice: 349,
+    discount: '14% OFF',
     rating: 4.9,
     reviewsCount: 142,
+    image: '/images/mango_pickle.png',
+    weights: ['250g', '500g', '1kg'],
+    weightPrices: { '250g': 160, '500g': 299, '1kg': 575 },
     isVeg: true,
     isBestSeller: true,
-    discount: '14% OFF',
-    image: '/images/mango_pickle.png',
-    shortDescription: 'Authentic handcrafted cut mango pickle prepared with Guntur chilli and cold-pressed sesame oil.',
-    description: 'Our signature Avakaya Mango Pickle is prepared in traditional Vijayawada style using sun-dried raw sour mangoes, hand-milled red chilli powder, mustard seeds, and pure unrefined sesame oil.',
-    ingredients: ['Raw Cut Mangoes', 'Red Chilli Powder', 'Mustard Powder', 'Garlic', 'Cold-Pressed Sesame Oil', 'Sea Salt', 'Fenugreek'],
-    storageInfo: 'Store in a cool, dry place. Always use a dry spoon. Keeps fresh for 12 months.',
-    shippingInfo: 'Ships within 24 hours in leak-proof sealed food-grade glass jars.'
+    isFeatured: true,
+    isSpicy: true,
+    spiceLevel: 'High',
+    stock: 85,
+    shortDescription: 'The king of Andhra pickles! Cut raw mangoes seasoned with spicy red chilli, mustard powder, and sesame oil.',
+    description: 'Our signature Andhra Avakaya Cut Mango Pickle is crafted using hand-picked raw sour mangoes from local orchards. Every piece is cut with precision and cured under the sun, then seasoned with coarsely ground mustard powder, fiery Guntur red chilli powder, garlic, and pure cold-pressed sesame oil. Aged naturally without any artificial preservatives.',
+    ingredients: 'Raw Mango pieces, Cold-Pressed Sesame Oil, Guntur Red Chilli Powder, Ground Mustard Seeds, Garlic Cloves, Salt, Turmeric & Asafoetida.',
+    storageInstructions: 'Store in a cool, dry place. Always use a dry spoon. Do not refrigerate. Shelf life: 12 Months.',
+    shippingInfo: 'Packed in food-grade leakproof sealed glass jars. Dispatched within 24 hours of ordering.',
+    reviews: [
+      { id: 1, user: 'Priya Reddy', rating: 5, date: '2 days ago', comment: 'Absolutely loved the authentic Andhra flavor! Tastes just like my grandmother made it at home.' },
+      { id: 2, user: 'Ramesh K.', rating: 5, date: '1 week ago', comment: 'Perfect spice level and rich oil flavor. The mango pieces stay crunchy and fresh.' },
+      { id: 3, user: 'Sravanthi M.', rating: 5, date: '2 weeks ago', comment: 'Fast shipping and leakproof packaging. Will definitely order again!' }
+    ]
   },
   {
     id: 'authentic-gongura-pickle',
     name: 'Authentic Andhra Gongura Pickle',
-    category: 'veg',
-    price: 279,
-    oldPrice: 319,
+    category: 'veg-pickles',
+    categoryName: 'Veg Pickles',
+    subcategory: 'traditional-pickles',
+    price: 289,
+    oldPrice: 339,
+    discount: '15% OFF',
     rating: 4.8,
     reviewsCount: 98,
+    image: '/images/gongura_pickle.png',
+    weights: ['250g', '500g', '1kg'],
+    weightPrices: { '250g': 155, '500g': 289, '1kg': 550 },
     isVeg: true,
     isBestSeller: true,
-    discount: '12% OFF',
-    image: '/images/gongura_pickle.png',
-    shortDescription: 'Tangy red sorrel leaf pickle roasted with garlic, coriander seeds, and sesame oil.',
-    description: 'Gongura (Red Sorrel) is known as the pride of Andhra cuisine. Made by slow-roasting fresh organic Gongura leaves in garlic and ground spices.',
-    ingredients: ['Fresh Gongura Leaves', 'Garlic Cloves', 'Red Chilli', 'Sesame Oil', 'Coriander Seeds', 'Cumin', 'Sea Salt'],
-    storageInfo: 'Refrigerate after opening for extended freshness.',
-    shippingInfo: 'Dispatched in double-sealed airtight containers.'
+    isFeatured: true,
+    isSpicy: false,
+    spiceLevel: 'Medium',
+    stock: 60,
+    shortDescription: 'Famous Andhra Sorrel leaves pickle simmered with garlic, spices, and cold-pressed sesame oil.',
+    description: 'Renowned as the "Andhra Shakambhari", Gongura (sorrel leaves) brings a distinctive tangy flavor profile. Fresh sorrel leaves are plucked, slow-simmered in cold-pressed peanut oil with roasted coriander, fenugreek, and fried garlic, creating a rich sour-tangy paste that pairs perfectly with warm rice and ghee.',
+    ingredients: 'Fresh Gongura Leaves, Garlic Cloves, Cold-Pressed Groundnut Oil, Red Chilli Powder, Salt, Tamarind, Mustard Seeds, Coriander Seeds & Fenugreek.',
+    storageInstructions: 'Keep in an airtight jar away from moisture. Use a clean dry spoon. Shelf life: 9 Months.',
+    shippingInfo: 'Delivered nationwide in insulated bubble wrap containers.',
+    reviews: [
+      { id: 1, user: 'Karthik Rao', rating: 5, date: '3 days ago', comment: 'Tangy and flavorful! Tastes heavenly with hot rice and ghee.' },
+      { id: 2, user: 'Anitha V.', rating: 4, date: '1 week ago', comment: 'Very authentic Gongura flavor. Perfectly balanced spices.' }
+    ]
   },
   {
     id: 'spicy-garlic-pickle',
-    name: 'Fiery Spicy Garlic Pickle',
-    category: 'spicy',
-    price: 329,
-    oldPrice: 379,
+    name: 'Spicy Homemade Garlic Pickle',
+    category: 'spicy-pickles',
+    categoryName: 'Spicy Pickles',
+    subcategory: 'veg-pickles',
+    price: 349,
+    oldPrice: 399,
+    discount: '12% OFF',
     rating: 4.9,
     reviewsCount: 115,
-    isVeg: true,
-    isBestSeller: false,
-    discount: '13% OFF',
     image: '/images/garlic_pickle.png',
-    shortDescription: 'Peeled garlic cloves marinated in spicy tamarind and aromatic ground spices.',
-    description: 'Whole peeled garlic cloves infused with rich red chilli, tamarind pulp, and ground spices.',
-    ingredients: ['Fresh Garlic Cloves', 'Tamarind Pulp', 'Red Chilli Powder', 'Groundnut Oil', 'Mustard', 'Asafoetida'],
-    storageInfo: 'Store at room temperature in a dry jar.',
-    shippingInfo: 'Packed in protective bubble wraps.'
+    weights: ['250g', '500g', '1kg'],
+    weightPrices: { '250g': 190, '500g': 349, '1kg': 660 },
+    isVeg: true,
+    isBestSeller: true,
+    isFeatured: true,
+    isSpicy: true,
+    spiceLevel: 'High',
+    stock: 45,
+    shortDescription: 'Peeled whole organic garlic cloves infused in traditional Andhra spices and cold-pressed mustard oil.',
+    description: 'Packed with rich health benefits and intense flavor, our Garlic Pickle features soft whole garlic cloves infused in a fragrant blend of dark roasted spices, tamarind pulp, red chilli, and pure mustard oil. Each bite delivers a punch of garlic warmth.',
+    ingredients: 'Peeled Garlic Cloves, Red Chilli Powder, Tamarind Paste, Cold-Pressed Mustard Oil, Mustard Seeds, Fenugreek, Asafoetida & Salt.',
+    storageInstructions: 'Store in a dry cupboard. Do not use wet utensils. Shelf life: 12 Months.',
+    shippingInfo: 'Dispatched in double-sealed safety jars.',
+    reviews: [
+      { id: 1, user: 'Dr. Srinivas', rating: 5, date: '4 days ago', comment: 'Generous garlic cloves and exceptional taste. Great for digestion!' },
+      { id: 2, user: 'Meenakshi N.', rating: 5, date: '2 weeks ago', comment: 'My husband loves garlic pickle and this is by far the best we have bought online.' }
+    ]
   },
   {
     id: 'boneless-chicken-pickle',
-    name: 'Special Boneless Chicken Pickle',
-    category: 'non-veg',
+    name: 'Homemade Boneless Chicken Pickle',
+    category: 'non-veg-pickles',
+    categoryName: 'Non-Veg Pickles',
+    subcategory: 'spicy-pickles',
     price: 549,
-    oldPrice: 629,
+    oldPrice: 649,
+    discount: '15% OFF',
     rating: 5.0,
-    reviewsCount: 210,
+    reviewsCount: 180,
+    image: '/images/chicken_pickle.png',
+    weights: ['250g', '500g', '1kg'],
+    weightPrices: { '250g': 290, '500g': 549, '1kg': 1050 },
     isVeg: false,
     isBestSeller: true,
-    discount: '13% OFF',
-    image: '/images/chicken_pickle.png',
-    shortDescription: 'Deep-fried succulent tender chicken pieces cooked in spicy masala and ginger-garlic blend.',
-    description: 'Made with fresh country chicken breast pieces, deep-fried to golden perfection and seasoned with roasted spices and lemon juice.',
-    ingredients: ['Boneless Farm Chicken', 'Ginger-Garlic Paste', 'Guntur Chilli Powder', 'Garam Masala', 'Groundnut Oil', 'Lemon Juice', 'Curry Leaves'],
-    storageInfo: 'Best stored in refrigerator. Consumed within 3 months of opening.',
-    shippingInfo: 'Prepared fresh to order and shipped in insulated temperature-sealed packaging.'
+    isFeatured: true,
+    isSpicy: true,
+    spiceLevel: 'High',
+    stock: 50,
+    shortDescription: 'Tender boneless chicken pieces fried crisp and marinated in rich homemade Andhra pickle masala.',
+    description: 'Prepared fresh to order! Fresh tender farm-raised boneless chicken chunks are deep-fried to golden crispness and simmered in a hot homemade garam masala marinade, ginger-garlic paste, lemon juice, and cold-pressed groundnut oil. Made with zero preservatives or MSG.',
+    ingredients: 'Boneless Chicken Chunks, Ginger Garlic Paste, Guntur Red Chilli Powder, Cold-Pressed Groundnut Oil, Lemon Juice, Cloves, Cinnamon, Salt & Curry Leaves.',
+    storageInstructions: 'Store in a cool dry place or refrigerate for extended freshness up to 6 Months. Always use a dry spoon.',
+    shippingInfo: 'Freshly prepared upon order and shipped via fast courier express.',
+    reviews: [
+      { id: 1, user: 'Vikram B.', rating: 5, date: '1 day ago', comment: 'Mind blowing taste! Chunk size is huge and full of juicy chicken pieces.' },
+      { id: 2, user: 'Deepak S.', rating: 5, date: '5 days ago', comment: 'Best chicken pickle ever! Perfect spice kick and no bone hassle.' }
+    ]
   },
   {
     id: 'tangy-lemon-pickle',
-    name: 'Sun-Cured Tangy Lemon Pickle',
-    category: 'veg',
+    name: 'Tangy Sun-Cured Lemon Pickle',
+    category: 'veg-pickles',
+    categoryName: 'Veg Pickles',
+    subcategory: 'traditional-pickles',
     price: 249,
     oldPrice: 289,
+    discount: '14% OFF',
     rating: 4.7,
     reviewsCount: 76,
+    image: '/images/mango_pickle.png',
+    weights: ['250g', '500g', '1kg'],
+    weightPrices: { '250g': 135, '500g': 249, '1kg': 475 },
     isVeg: true,
     isBestSeller: false,
-    discount: '14% OFF',
-    image: '/images/mango_pickle.png',
-    shortDescription: 'Naturally sun-ripened juicy lemons cured in sea salt and fenugreek spices.',
-    description: 'Whole yellow lemons sun-cured over 21 days until soft and juicy, then seasoned with mustard and fenugreek powder.',
-    ingredients: ['Sun-Cured Lemons', 'Red Chilli Powder', 'Fenugreek Powder', 'Turmeric', 'Sesame Oil', 'Rock Salt'],
-    storageInfo: 'Store in dry place. Gets richer in flavor as it ages.',
-    shippingInfo: 'Ships within 1-2 business days.'
+    isFeatured: true,
+    isSpicy: false,
+    spiceLevel: 'Medium',
+    stock: 90,
+    shortDescription: 'Sun-cured juicy thin-skinned lemons steeped in aromatic spices and oil for a rich tangy kick.',
+    description: 'Juicy lemons are cured under natural sunlight for 14 days with salt until the skin turns soft and translucent. Then tossed with roasted fenugreek powder, crushed mustard, red chillies, and warm sesame oil. Perfect comfort food accompaniment for curd rice.',
+    ingredients: 'Fresh Thin-skinned Lemons, Red Chilli Powder, Salt, Fenugreek Powder, Mustard Seeds, Cold-Pressed Sesame Oil & Turmeric.',
+    storageInstructions: 'Store at room temperature. Gets softer and tastier as it ages. Shelf life: 18 Months.',
+    shippingInfo: 'Sealed glass jar packaging.',
+    reviews: [
+      { id: 1, user: 'Sunitha P.', rating: 5, date: '1 week ago', comment: 'Curd rice + ANU Lemon Pickle = Pure Happiness! Soft skin and tangy taste.' }
+    ]
   },
   {
     id: 'andhra-red-chilli-pickle',
-    name: 'Fiery Andhra Red Chilli Pickle (Pandu Mirchi)',
-    category: 'spicy',
-    price: 299,
-    oldPrice: 349,
+    name: 'Andhra Red Chilli Pickle (Pandu Mirchi)',
+    category: 'spicy-pickles',
+    categoryName: 'Spicy Pickles',
+    subcategory: 'traditional-pickles',
+    price: 329,
+    oldPrice: 379,
+    discount: '13% OFF',
     rating: 4.9,
     reviewsCount: 88,
-    isVeg: true,
-    isBestSeller: true,
-    discount: '14% OFF',
     image: '/images/garlic_pickle.png',
-    shortDescription: 'Ripe red chilli peppers ground with tamarind and roasted garlic.',
-    description: 'Pandu Mirchi Pachadi is made from fresh ripe red chillies coarsely ground with tamarind, garlic, and hot sesame oil.',
-    ingredients: ['Fresh Ripe Red Chillies', 'Tamarind', 'Garlic', 'Sesame Oil', 'Mustard', 'Salt'],
-    storageInfo: 'Keep in dry jar.',
-    shippingInfo: 'Express delivery available.'
+    weights: ['250g', '500g', '1kg'],
+    weightPrices: { '250g': 175, '500g': 329, '1kg': 620 },
+    isVeg: true,
+    isBestSeller: false,
+    isFeatured: true,
+    isSpicy: true,
+    spiceLevel: 'Extra High',
+    stock: 40,
+    shortDescription: 'Fiery ripe red chillies (Pandu Mirapa) ground with tamarind and traditional spices.',
+    description: 'A cult favorite across Andhra households! Fresh ripe red chillies (Pandu Mirchi) are coarsely stone-ground with ripe tamarind pulp, garlic cloves, sea salt, and tempered with mustard and asafoetida in sesame oil. Fiery, tangy, and deeply aromatic.',
+    ingredients: 'Fresh Ripe Red Chillies (Pandu Mirchi), Tamarind Pulp, Garlic Cloves, Mustard Seeds, Asafoetida, Cold-Pressed Sesame Oil & Sea Salt.',
+    storageInstructions: 'Keep airtight. Use clean dry spoon only. Shelf life: 12 Months.',
+    shippingInfo: 'Express courier delivery in secure air-cushioned boxes.',
+    reviews: [
+      { id: 1, user: 'Venkatesh Rao', rating: 5, date: '4 days ago', comment: 'Super fiery! Authentic Pandu Mirchi taste. Reminds me of Vijayawada.' }
+    ]
   },
   {
     id: 'mixed-vegetable-pickle',
-    name: 'Traditional Mixed Veg Pickle',
-    category: 'traditional',
+    name: 'Crunchy Mixed Vegetable Pickle',
+    category: 'veg-pickles',
+    categoryName: 'Veg Pickles',
+    subcategory: 'traditional-pickles',
     price: 269,
-    oldPrice: 299,
+    oldPrice: 309,
+    discount: '13% OFF',
     rating: 4.6,
-    reviewsCount: 64,
+    reviewsCount: 54,
+    image: '/images/gongura_pickle.png',
+    weights: ['250g', '500g', '1kg'],
+    weightPrices: { '250g': 145, '500g': 269, '1kg': 510 },
     isVeg: true,
     isBestSeller: false,
-    discount: '10% OFF',
-    image: '/images/gongura_pickle.png',
-    shortDescription: 'Crunchy carrots, raw mangoes, green chillies, and ginger marinated in mustard oil.',
-    description: 'A colorful medley of fresh garden vegetables tossed in tangy spices.',
-    ingredients: ['Carrot', 'Raw Mango', 'Green Chilli', 'Ginger', 'Lemon', 'Mustard Oil', 'Spices'],
-    storageInfo: 'Refrigerate after opening.',
-    shippingInfo: 'Sealed jar delivery.'
+    isFeatured: false,
+    isSpicy: false,
+    spiceLevel: 'Medium',
+    stock: 65,
+    shortDescription: 'Crunchy carrots, cauliflower florets, and green chillies pickled in traditional aromatic masala.',
+    description: 'A delightful combination of farm-fresh winter vegetables including diced carrots, cauliflower florets, raw mango, and slit green chillies. Pickled with tangy lemon juice, crushed mustard, and cold-pressed mustard oil.',
+    ingredients: 'Carrot, Cauliflower, Green Chilli, Raw Mango, Lemon Juice, Mustard Seeds, Cold-Pressed Oil, Salt & Spices.',
+    storageInstructions: 'Refrigerate for long-lasting crunch. Shelf life: 6 Months.',
+    shippingInfo: 'Glass jar with leakproof safety foil.',
+    reviews: [
+      { id: 1, user: 'Neha Sharma', rating: 5, date: '2 weeks ago', comment: 'Crispy and tangy! Kids loved the mixed veg flavor.' }
+    ]
   },
   {
-    id: 'coastal-fish-pickle',
-    name: 'Coastal Spicy Fish Pickle',
-    category: 'non-veg',
+    id: 'spicy-fish-pickle',
+    name: 'Spicy Coastal Fish Pickle',
+    category: 'non-veg-pickles',
+    categoryName: 'Non-Veg Pickles',
+    subcategory: 'spicy-pickles',
     price: 599,
-    oldPrice: 679,
-    rating: 4.8,
-    reviewsCount: 92,
-    isVeg: false,
-    isBestSeller: false,
-    discount: '12% OFF',
+    oldPrice: 699,
+    discount: '14% OFF',
+    rating: 4.9,
+    reviewsCount: 62,
     image: '/images/chicken_pickle.png',
-    shortDescription: 'Deboned ocean fish fried in fragrant spices and tangy tamarind gravy.',
-    description: 'Fresh coastal fish fillets cut into bite-sized pieces, crispy-fried, and preserved in authentic Andhra spice gravy.',
-    ingredients: ['Deboned Fish Fillets', 'Tamarind', 'Red Chilli', 'Groundnut Oil', 'Fenugreek', 'Garlic', 'Spices'],
-    storageInfo: 'Store in refrigerator. Consume within 60 days.',
-    shippingInfo: 'Chilled express packaging.'
+    weights: ['250g', '500g', '1kg'],
+    weightPrices: { '250g': 320, '500g': 599, '1kg': 1150 },
+    isVeg: false,
+    isBestSeller: true,
+    isFeatured: true,
+    isSpicy: true,
+    spiceLevel: 'High',
+    stock: 35,
+    shortDescription: 'Fresh coastal fish boneless chunks shallow fried and blended with spicy Andhra pickle masala.',
+    description: 'Delicacy from coastal Andhra! Fresh boneless fish fillets are cleaned, marinated in turmeric and salt, crisp-fried, and coated in a fiery marinade of ginger, garlic, crushed spices, and vinegar-lemon reduction in pure groundnut oil.',
+    ingredients: 'Boneless Fish Chunks, Ginger, Garlic, Red Chilli Powder, Vinegar, Lemon Juice, Cold-Pressed Groundnut Oil, Fenugreek, Mustard & Curry Leaves.',
+    storageInstructions: 'Refrigerate after opening. Shelf life: 4 Months.',
+    shippingInfo: 'Packed in vacuum-sealed double jars for zero aroma leakage.',
+    reviews: [
+      { id: 1, user: 'Rajesh Naidu', rating: 5, date: '3 days ago', comment: 'No fishy smell at all! Fish pieces are firm, spicy, and super tasty.' }
+    ]
   }
 ];
 
@@ -165,9 +258,10 @@ export const NOTIFICATIONS_DB = [];
 
 // MySQL Connection Pool Setup
 let dbPool = null;
+let cartSchemaChecked = false;
 
 try {
-  dbPool = mysql.createPool({
+  const pool = mysql.createPool({
     host: process.env.DB_HOST || 'localhost',
     port: process.env.DB_PORT || 3306,
     user: process.env.DB_USER || 'root',
@@ -175,19 +269,33 @@ try {
     database: process.env.DB_NAME || 'anu_home_foods',
     waitForConnections: true,
     connectionLimit: 10,
-    queueLimit: 0
+    queueLimit: 0,
+    connectTimeout: 2000
   });
 
-  dbPool.getConnection()
-    .then(conn => {
+  pool.getConnection()
+    .then(async (conn) => {
+      dbPool = pool;
       console.log('✅ MySQL Database Connected successfully');
+      if (!cartSchemaChecked) {
+        cartSchemaChecked = true;
+        try {
+          await conn.execute(`ALTER TABLE cart_items ADD COLUMN selected_weight VARCHAR(20) DEFAULT '500g'`);
+        } catch {
+          // column may already exist
+        }
+      }
       conn.release();
     })
-    .catch(err => {
-      console.warn('⚠️ MySQL connection notice:', err.message, '- Using in-memory fallback store.');
+    .catch((err) => {
+      dbPool = null;
+      const reason = err?.message || err?.code || 'connection refused';
+      console.log(`ℹ️ MySQL unavailable (${reason}) — using in-memory fallback store.`);
+      pool.end().catch(() => {});
     });
-} catch (err) {
-  console.warn('⚠️ Could not initialize MySQL pool. Using in-memory repository layer.');
+} catch {
+  dbPool = null;
+  console.log('ℹ️ Could not initialize MySQL pool — using in-memory fallback store.');
 }
 
 export const getDb = () => dbPool;
@@ -366,12 +474,6 @@ export const getUserActiveCartFromDb = async (userId) => {
         cart = { id: res.insertId, user_id: numericUserId, status: 'ACTIVE' };
       }
 
-      try {
-        await dbPool.execute(`ALTER TABLE cart_items ADD COLUMN selected_weight VARCHAR(20) DEFAULT '500g'`);
-      } catch (e) {
-        // column may already exist
-      }
-
       const [items] = await dbPool.execute(
         `SELECT ci.*, p.name as product_name, p.image_url, p.category 
          FROM cart_items ci 
@@ -404,12 +506,6 @@ export const saveUserCartToDb = async (userId, items = []) => {
       if (!cart) {
         const [res] = await dbPool.execute(`INSERT INTO carts (user_id, status) VALUES (?, 'ACTIVE')`, [numericUserId]);
         cart = { id: res.insertId, user_id: numericUserId, status: 'ACTIVE' };
-      }
-
-      try {
-        await dbPool.execute(`ALTER TABLE cart_items ADD COLUMN selected_weight VARCHAR(20) DEFAULT '500g'`);
-      } catch (e) {
-        // column may already exist
       }
 
       await dbPool.execute(`DELETE FROM cart_items WHERE cart_id = ?`, [cart.id]);
