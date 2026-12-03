@@ -4,8 +4,13 @@ const WishlistContext = createContext();
 
 export const WishlistProvider = ({ children }) => {
   const [wishlist, setWishlist] = useState(() => {
-    const saved = localStorage.getItem('anu_foods_wishlist');
-    return saved ? JSON.parse(saved) : [];
+    try {
+      const saved = localStorage.getItem('anu_foods_wishlist');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      localStorage.removeItem('anu_foods_wishlist');
+      return [];
+    }
   });
 
   useEffect(() => {

@@ -189,7 +189,7 @@ const FloatingWidgets = () => {
             color: '#fff',
             padding: '16px',
             display: 'flex',
-            justify: 'space-between',
+            justifyContent: 'space-between',
             alignItems: 'center'
           }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
@@ -293,7 +293,7 @@ const FloatingWidgets = () => {
             color: '#fff',
             padding: '16px',
             display: 'flex',
-            justify: 'space-between',
+            justifyContent: 'space-between',
             alignItems: 'center'
           }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>

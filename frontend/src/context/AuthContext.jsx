@@ -3,34 +3,44 @@ import api from '../services/api';
 
 const AuthContext = createContext();
 
-export const AuthProvider = ({ children }) => {
-  const [token, setToken] = useState(() => localStorage.getItem('anu_foods_token') || null);
-  const [user, setUser] = useState(() => {
+const safeParseUser = () => {
+  try {
     const saved = localStorage.getItem('anu_foods_user');
     return saved ? JSON.parse(saved) : null;
-  });
+  } catch {
+    localStorage.removeItem('anu_foods_user');
+    return null;
+  }
+};
+
+export const AuthProvider = ({ children }) => {
+  const [token, setToken] = useState(() => localStorage.getItem('anu_foods_token') || null);
+  const [user, setUser] = useState(safeParseUser);
   const [loading, setLoading] = useState(true);
 
   // Authenticate session on refresh or initial mount via /api/auth/me
   useEffect(() => {
     const verifySession = async () => {
-      const savedToken = localStorage.getItem('anu_foods_token');
-      if (savedToken) {
-        const res = await api.getCurrentUser(savedToken);
-        if (res.success && res.user) {
-          setUser(res.user);
-          localStorage.setItem('anu_foods_user', JSON.stringify(res.user));
+      try {
+        const savedToken = localStorage.getItem('anu_foods_token');
+        if (savedToken) {
+          const res = await api.getCurrentUser(savedToken);
+          if (res.success && res.user) {
+            setUser(res.user);
+            localStorage.setItem('anu_foods_user', JSON.stringify(res.user));
+          } else {
+            // Token expired or invalid
+            setUser(null);
+            setToken(null);
+            localStorage.removeItem('anu_foods_token');
+            localStorage.removeItem('anu_foods_user');
+          }
         } else {
-          // Token expired or invalid
           setUser(null);
-          setToken(null);
-          localStorage.removeItem('anu_foods_token');
-          localStorage.removeItem('anu_foods_user');
         }
-      } else {
-        setUser(null);
+      } finally {
+        setLoading(false);
       }
-      setLoading(false);
     };
 
     verifySession();

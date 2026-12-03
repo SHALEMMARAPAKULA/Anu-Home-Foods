@@ -1,15 +1,23 @@
 import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { useAuth } from './AuthContext';
+import api from '../services/api';
 
 const CartContext = createContext();
+
+const safeParseStorage = (key, fallback) => {
+  try {
+    const saved = localStorage.getItem(key);
+    return saved ? JSON.parse(saved) : fallback;
+  } catch {
+    localStorage.removeItem(key);
+    return fallback;
+  }
+};
 
 export const CartProvider = ({ children }) => {
   const { user, token } = useAuth();
 
-  const [cartItems, setCartItems] = useState(() => {
-    const saved = localStorage.getItem('anu_foods_cart');
-    return saved ? JSON.parse(saved) : [];
-  });
+  const [cartItems, setCartItems] = useState(() => safeParseStorage('anu_foods_cart', []));
 
   const [coupon, setCoupon] = useState('');
   const [discountPercent, setDiscountPercent] = useState(0);
@@ -46,8 +54,7 @@ export const CartProvider = ({ children }) => {
 
         // 2. Client-side fallback if backend API is offline
         if (!mergedItems) {
-          const savedUserCartStr = localStorage.getItem(userCartKey);
-          let userSavedItems = savedUserCartStr ? JSON.parse(savedUserCartStr) : [];
+          const userSavedItems = safeParseStorage(userCartKey, []);
 
           if (guestItems.length > 0) {
             const mergedMap = new Map();

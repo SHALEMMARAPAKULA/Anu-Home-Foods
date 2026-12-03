@@ -26,24 +26,37 @@ const ProductDetails = () => {
   const { toggleWishlist, isInWishlist } = useWishlist();
 
   useEffect(() => {
+    let cancelled = false;
     window.scrollTo(0, 0);
+    setSelectedWeight('500g');
+    setQuantity(1);
+
     const fetchProduct = async () => {
       setLoading(true);
       const res = await api.getProductById(id);
-      if (res.success) {
+      if (cancelled) return;
+
+      if (res.success && res.data) {
         setProduct(res.data);
         document.title = `${res.data.name} | ANU HOME FOODS`;
-        
+
         // Fetch related products
         const allRes = await api.getProducts({ category: res.data.category });
-        if (allRes.success) {
+        if (!cancelled && allRes.success) {
           setRelated(allRes.data.filter(p => p.id !== id).slice(0, 4));
         }
+      } else {
+        setProduct(null);
       }
-      setLoading(false);
+      if (!cancelled) {
+        setLoading(false);
+      }
     };
 
     fetchProduct();
+    return () => {
+      cancelled = true;
+    };
   }, [id]);
 
   if (loading) {
@@ -245,14 +258,16 @@ const ProductDetails = () => {
             {activeTab === 'ingredients' && (
               <div>
                 <p><strong>Ingredients List:</strong></p>
-                <p style={{ marginTop: '8px' }}>{product.ingredients}</p>
+                <p style={{ marginTop: '8px' }}>
+                  {Array.isArray(product.ingredients) ? product.ingredients.join(', ') : product.ingredients}
+                </p>
               </div>
             )}
 
             {activeTab === 'storage' && (
               <div>
                 <p><strong>Storage & Handling Instructions:</strong></p>
-                <p style={{ marginTop: '8px' }}>{product.storageInstructions}</p>
+                <p style={{ marginTop: '8px' }}>{product.storageInstructions || product.storageInfo}</p>
                 <p style={{ marginTop: '8px' }}><strong>Shipping Information:</strong> {product.shippingInfo}</p>
               </div>
             )}

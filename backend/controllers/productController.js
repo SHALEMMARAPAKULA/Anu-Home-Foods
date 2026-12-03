@@ -2,12 +2,12 @@ import { PRODUCTS_DB } from '../config/db.js';
 
 // Get All Products with filtering and sorting
 export const getProducts = (req, res) => {
-  const { category, search, sortBy } = req.query;
+  const { category, search, sortBy, priceRange } = req.query;
   let results = [...PRODUCTS_DB];
 
-  // Category filter
+  // Category filter (matches primary category or subcategory)
   if (category && category !== 'all') {
-    results = results.filter(p => p.category === category);
+    results = results.filter(p => p.category === category || p.subcategory === category);
   }
 
   // Search filter
@@ -15,8 +15,17 @@ export const getProducts = (req, res) => {
     const query = search.toLowerCase();
     results = results.filter(p =>
       p.name.toLowerCase().includes(query) ||
-      p.shortDescription.toLowerCase().includes(query)
+      p.shortDescription.toLowerCase().includes(query) ||
+      (p.ingredients && String(p.ingredients).toLowerCase().includes(query))
     );
+  }
+
+  // Price filter
+  if (priceRange !== undefined && priceRange !== '') {
+    const maxPrice = Number(priceRange);
+    if (!Number.isNaN(maxPrice)) {
+      results = results.filter(p => p.price <= maxPrice);
+    }
   }
 
   // Sorting
@@ -26,6 +35,8 @@ export const getProducts = (req, res) => {
     results.sort((a, b) => b.price - a.price);
   } else if (sortBy === 'rating') {
     results.sort((a, b) => b.rating - a.rating);
+  } else if (sortBy === 'bestseller') {
+    results.sort((a, b) => Number(Boolean(b.isBestSeller)) - Number(Boolean(a.isBestSeller)));
   }
 
   res.json({
