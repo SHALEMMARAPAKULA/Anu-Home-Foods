@@ -1,8 +1,11 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
+import { useAuth } from './AuthContext';
 
 const CartContext = createContext();
 
 export const CartProvider = ({ children }) => {
+  const { user, token } = useAuth();
+
   const [cartItems, setCartItems] = useState(() => {
     const saved = localStorage.getItem('anu_foods_cart');
     return saved ? JSON.parse(saved) : [];
@@ -11,9 +14,98 @@ export const CartProvider = ({ children }) => {
   const [coupon, setCoupon] = useState('');
   const [discountPercent, setDiscountPercent] = useState(0);
 
+  const prevUserRef = useRef(user);
+  const isSyncingRef = useRef(false);
+
+  // Sync & restore user-specific persistent cart when authentication state changes
+  useEffect(() => {
+    const handleAuthCartSync = async () => {
+      const prevUser = prevUserRef.current;
+
+      if (user && user.id && (!prevUser || prevUser.id !== user.id)) {
+        isSyncingRef.current = true;
+        const currentToken = token || localStorage.getItem('anu_foods_token');
+        const userCartKey = `anu_foods_cart_user_${user.id}`;
+
+        // Preserve guest items added prior to logging in
+        const guestItems = cartItems || [];
+
+        let mergedItems = null;
+
+        // 1. Fetch & merge persistent cart from backend REST API / DB
+        if (currentToken) {
+          try {
+            const res = await api.mergeCart(guestItems, currentToken);
+            if (res && res.success && Array.isArray(res.data)) {
+              mergedItems = res.data;
+            }
+          } catch (e) {
+            console.warn('API mergeCart failed, falling back to local user storage:', e);
+          }
+        }
+
+        // 2. Client-side fallback if backend API is offline
+        if (!mergedItems) {
+          const savedUserCartStr = localStorage.getItem(userCartKey);
+          let userSavedItems = savedUserCartStr ? JSON.parse(savedUserCartStr) : [];
+
+          if (guestItems.length > 0) {
+            const mergedMap = new Map();
+            userSavedItems.forEach(i => mergedMap.set(`${i.id}_${i.selectedWeight}`, { ...i }));
+            guestItems.forEach(activeItem => {
+              const key = `${activeItem.id}_${activeItem.selectedWeight}`;
+              if (mergedMap.has(key)) {
+                mergedMap.get(key).quantity += activeItem.quantity;
+              } else {
+                mergedMap.set(key, { ...activeItem });
+              }
+            });
+            mergedItems = Array.from(mergedMap.values());
+          } else {
+            mergedItems = userSavedItems;
+          }
+        }
+
+        if (mergedItems) {
+          setCartItems(mergedItems);
+          localStorage.setItem('anu_foods_cart', JSON.stringify(mergedItems));
+          localStorage.setItem(userCartKey, JSON.stringify(mergedItems));
+        }
+
+        setTimeout(() => {
+          isSyncingRef.current = false;
+        }, 300);
+
+      } else if (prevUser && !user) {
+        // User logged out: clear active displayed cart
+        setCartItems([]);
+        setCoupon('');
+        setDiscountPercent(0);
+        localStorage.removeItem('anu_foods_cart');
+      }
+
+      prevUserRef.current = user;
+    };
+
+    handleAuthCartSync();
+  }, [user, token]);
+
+  // Save active cart to local storage and sync with backend DB for logged in user
   useEffect(() => {
     localStorage.setItem('anu_foods_cart', JSON.stringify(cartItems));
-  }, [cartItems]);
+
+    if (user && user.id) {
+      const userCartKey = `anu_foods_cart_user_${user.id}`;
+      localStorage.setItem(userCartKey, JSON.stringify(cartItems));
+
+      if (!isSyncingRef.current) {
+        const currentToken = token || localStorage.getItem('anu_foods_token');
+        if (currentToken) {
+          api.syncCart(cartItems, currentToken);
+        }
+      }
+    }
+  }, [cartItems, user, token]);
 
   const addToCart = (product, selectedWeight = '500g', quantity = 1) => {
     setCartItems(prev => {
@@ -69,6 +161,14 @@ export const CartProvider = ({ children }) => {
     setCartItems([]);
     setCoupon('');
     setDiscountPercent(0);
+    localStorage.removeItem('anu_foods_cart');
+    if (user && user.id) {
+      localStorage.removeItem(`anu_foods_cart_user_${user.id}`);
+      const currentToken = token || localStorage.getItem('anu_foods_token');
+      if (currentToken) {
+        api.clearCart(currentToken);
+      }
+    }
   };
 
   const subtotal = cartItems.reduce((sum, item) => sum + (item.unitPrice * item.quantity), 0);

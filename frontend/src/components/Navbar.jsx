@@ -164,11 +164,10 @@ const Navbar = () => {
 
             {/* User Profile / Auth Action */}
             {user ? (
-              <div className="user-profile-pill" onClick={logout} title={`Logged in as ${user.full_name}. Click to Logout`}>
+              <Link to="/profile" className="user-profile-pill" title={`Logged in as ${user.name || user.full_name}. View Profile`}>
                 <User size={16} color="var(--mustard-gold)" />
-                <span className="user-firstname">{user.full_name.split(' ')[0]}</span>
-                <LogOut size={13} style={{ opacity: 0.7 }} />
-              </div>
+                <span className="user-firstname">{(user.name || user.full_name || 'User').split(' ')[0]}</span>
+              </Link>
             ) : (
               <Link to="/login" className="nav-icon-btn" title="Login or Create Account">
                 <User size={19} />
@@ -271,9 +270,14 @@ const Navbar = () => {
                 </div>
 
                 {user ? (
-                  <button onClick={() => { logout(); setMobileMenuOpen(false); }} className="mobile-logout-btn">
-                    <LogOut size={16} /> Logout ({user.full_name})
-                  </button>
+                  <>
+                    <NavLink to="/profile" onClick={() => setMobileMenuOpen(false)}>
+                      <User size={18} color="var(--mustard-gold)" /> My Account ({user.name || user.full_name})
+                    </NavLink>
+                    <button onClick={() => { logout(); setMobileMenuOpen(false); }} className="mobile-logout-btn">
+                      <LogOut size={16} /> Logout
+                    </button>
+                  </>
                 ) : (
                   <NavLink to="/login" onClick={() => setMobileMenuOpen(false)}>
                     <User size={18} color="var(--mustard-gold)" /> Login / Register

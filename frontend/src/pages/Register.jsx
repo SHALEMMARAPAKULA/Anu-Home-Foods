@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { User, Mail, Phone, Lock } from 'lucide-react';
+import { Link, useNavigate, useLocation } from 'react-router-dom';
+import { User, Mail, Phone, Lock, AlertCircle, ArrowRight } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import '../styles/auth.css';
 
@@ -13,8 +13,13 @@ const Register = () => {
     confirmPassword: ''
   });
   const [error, setError] = useState('');
-  const { login } = useAuth();
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const { register } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
+
+  const from = location.state?.from?.pathname || '/profile';
 
   const handleInputChange = (e) => {
     setFormData({ ...formData, [e.target.name]: e.target.value });
@@ -22,18 +27,42 @@ const Register = () => {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    setError('');
+
+    if (!formData.fullName.trim()) {
+      setError('Please enter your full name.');
+      return;
+    }
+
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!emailRegex.test(formData.email.trim())) {
+      setError('Please enter a valid email address.');
+      return;
+    }
+
     if (formData.password !== formData.confirmPassword) {
       setError('Passwords do not match.');
       return;
     }
+
     if (formData.password.length < 6) {
       setError('Password must be at least 6 characters long.');
       return;
     }
 
-    const res = await login({ email: formData.email, name: formData.fullName });
+    setIsSubmitting(true);
+    const res = await register({
+      name: formData.fullName.trim(),
+      email: formData.email.trim(),
+      phone: formData.phone.trim(),
+      password: formData.password
+    });
+    setIsSubmitting(false);
+
     if (res.success) {
-      navigate('/shop');
+      navigate(from, { replace: true });
+    } else {
+      setError(res.message || 'Registration failed. Please check your information.');
     }
   };
 
@@ -46,11 +75,23 @@ const Register = () => {
         </div>
 
         <h1 className="auth-title">Create Account</h1>
-        <p className="auth-subtitle">Join ANU HOME FOODS for exclusive access to authentic pickles</p>
+        <p className="auth-subtitle">Join ANU HOME FOODS for authentic homemade Andhra pickles</p>
 
         {error && (
-          <div style={{ background: 'rgba(184, 24, 32, 0.1)', color: 'var(--chili-red)', padding: '10px', borderRadius: '4px', fontSize: '0.88rem', marginBottom: '15px' }}>
-            {error}
+          <div style={{
+            background: 'rgba(184, 24, 32, 0.1)',
+            color: 'var(--chili-red)',
+            padding: '12px',
+            borderRadius: '6px',
+            fontSize: '0.88rem',
+            marginBottom: '20px',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+            textAlign: 'left'
+          }}>
+            <AlertCircle size={18} style={{ flexShrink: 0 }} />
+            <span>{error}</span>
           </div>
         )}
 
@@ -107,7 +148,7 @@ const Register = () => {
           </div>
 
           <div className="form-group" style={{ textAlign: 'left' }}>
-            <label className="form-label">Password *</label>
+            <label className="form-label">Password * (Min 6 characters)</label>
             <div style={{ position: 'relative' }}>
               <Lock size={18} color="#888" style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' }} />
               <input
@@ -140,13 +181,19 @@ const Register = () => {
             </div>
           </div>
 
-          <button type="submit" className="btn-primary-gradient" style={{ width: '100%', padding: '12px', justifyContent: 'center', marginTop: '10px' }}>
-            Create Account
+          <button
+            type="submit"
+            disabled={isSubmitting}
+            className="btn-primary-gradient"
+            style={{ width: '100%', padding: '12px', justifyContent: 'center', marginTop: '10px' }}
+          >
+            {isSubmitting ? 'Creating Account...' : 'Create Account'}
+            {!isSubmitting && <ArrowRight size={18} style={{ marginLeft: '8px' }} />}
           </button>
         </form>
 
-        <div className="auth-footer-link">
-          Already have an account? <Link to="/login">Sign In</Link>
+        <div className="auth-footer-link" style={{ marginTop: '25px' }}>
+          Already have an account? <Link to="/login" state={{ from: location.state?.from }}>Sign In</Link>
         </div>
       </div>
     </div>

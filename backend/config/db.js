@@ -195,34 +195,128 @@ export const getDb = () => dbPool;
 // =======================================================
 // 1. Users & Authentication Repository
 // =======================================================
+export const sanitizeUser = (user) => {
+  if (!user) return null;
+  return {
+    id: user.id,
+    name: user.name || user.full_name || user.email.split('@')[0],
+    email: user.email,
+    phone: user.phone || null,
+    role: user.role || 'CUSTOMER',
+    is_active: user.is_active !== undefined ? Boolean(Number(user.is_active)) : true,
+    last_login_at: user.last_login_at || null,
+    created_at: user.created_at || user.createdAt || new Date().toISOString()
+  };
+};
+
 export const findUserByEmail = async (email) => {
+  const normalizedEmail = email ? email.trim().toLowerCase() : '';
   if (dbPool) {
     try {
-      const [rows] = await dbPool.execute(`SELECT * FROM users WHERE email = ?`, [email]);
+      const [rows] = await dbPool.execute(`SELECT * FROM users WHERE LOWER(email) = ?`, [normalizedEmail]);
       if (rows.length > 0) return rows[0];
     } catch (err) {
       console.warn('MySQL findUserByEmail error:', err.message);
     }
   }
-  return USERS_DB.find(u => u.email === email);
+  return USERS_DB.find(u => u.email.toLowerCase() === normalizedEmail);
+};
+
+export const findUserById = async (id) => {
+  const numericId = Number(id);
+  if (dbPool) {
+    try {
+      const [rows] = await dbPool.execute(`SELECT * FROM users WHERE id = ?`, [numericId]);
+      if (rows.length > 0) return rows[0];
+    } catch (err) {
+      console.warn('MySQL findUserById error:', err.message);
+    }
+  }
+  return USERS_DB.find(u => Number(u.id) === numericId);
 };
 
 export const createUserInDb = async (userData) => {
+  const normalizedEmail = userData.email.trim().toLowerCase();
+  const newUserRecord = {
+    name: userData.name,
+    email: normalizedEmail,
+    password_hash: userData.password_hash,
+    phone: userData.phone || null,
+    role: userData.role || 'CUSTOMER',
+    is_active: true,
+    last_login_at: null,
+    created_at: new Date().toISOString()
+  };
+
   if (dbPool) {
     try {
       const [res] = await dbPool.execute(
-        `INSERT INTO users (name, email, password_hash, phone, role) VALUES (?, ?, ?, ?, ?)`,
-        [userData.name, userData.email, userData.password_hash, userData.phone || null, userData.role || 'CUSTOMER']
+        `INSERT INTO users (name, email, password_hash, phone, role, is_active) VALUES (?, ?, ?, ?, ?, TRUE)`,
+        [newUserRecord.name, newUserRecord.email, newUserRecord.password_hash, newUserRecord.phone, newUserRecord.role]
       );
-      return { id: res.insertId, ...userData };
+      return { id: res.insertId, ...newUserRecord };
     } catch (err) {
       console.warn('MySQL createUser error:', err.message);
     }
   }
 
-  const newUser = { id: USERS_DB.length + 1, ...userData };
+  const newUser = { id: USERS_DB.length + 1, ...newUserRecord };
   USERS_DB.push(newUser);
   return newUser;
+};
+
+export const updateLastLogin = async (userId) => {
+  const now = new Date().toISOString();
+  if (dbPool) {
+    try {
+      await dbPool.execute(`UPDATE users SET last_login_at = NOW() WHERE id = ?`, [userId]);
+    } catch (err) {
+      console.warn('MySQL updateLastLogin error:', err.message);
+    }
+  }
+
+  const user = USERS_DB.find(u => Number(u.id) === Number(userId));
+  if (user) {
+    user.last_login_at = now;
+  }
+};
+
+export const updateUserProfile = async (userId, { name, phone }) => {
+  if (dbPool) {
+    try {
+      await dbPool.execute(`UPDATE users SET name = ?, phone = ? WHERE id = ?`, [name, phone || null, userId]);
+      const [rows] = await dbPool.execute(`SELECT * FROM users WHERE id = ?`, [userId]);
+      if (rows.length > 0) return rows[0];
+    } catch (err) {
+      console.warn('MySQL updateUserProfile error:', err.message);
+    }
+  }
+
+  const user = USERS_DB.find(u => Number(u.id) === Number(userId));
+  if (user) {
+    if (name) user.name = name;
+    if (phone !== undefined) user.phone = phone;
+  }
+  return user;
+};
+
+export const updateUserStatus = async (userId, isActive) => {
+  const activeVal = isActive ? 1 : 0;
+  if (dbPool) {
+    try {
+      await dbPool.execute(`UPDATE users SET is_active = ? WHERE id = ?`, [activeVal, userId]);
+      const [rows] = await dbPool.execute(`SELECT * FROM users WHERE id = ?`, [userId]);
+      if (rows.length > 0) return rows[0];
+    } catch (err) {
+      console.warn('MySQL updateUserStatus error:', err.message);
+    }
+  }
+
+  const user = USERS_DB.find(u => Number(u.id) === Number(userId));
+  if (user) {
+    user.is_active = Boolean(isActive);
+  }
+  return user;
 };
 
 // =======================================================
@@ -247,32 +341,147 @@ export const getAllProductsFromDb = async () => {
 // =======================================================
 // 3. Persistent Carts Repository
 // =======================================================
+const formatCartItems = (rawItems) => {
+  if (!Array.isArray(rawItems)) return [];
+  return rawItems.map(item => ({
+    id: item.product_id || item.id,
+    name: item.product_name || item.name || 'Pickle Item',
+    selectedWeight: item.selected_weight || item.selectedWeight || '500g',
+    unitPrice: Number(item.unit_price || item.unitPrice || item.price || 0),
+    quantity: Number(item.quantity || 1),
+    image: item.image_url || item.image || '/images/mango_pickle.png',
+    category: item.category || 'veg'
+  }));
+};
+
 export const getUserActiveCartFromDb = async (userId) => {
+  const numericUserId = Number(userId);
+
   if (dbPool) {
     try {
-      let [carts] = await dbPool.execute(`SELECT * FROM carts WHERE user_id = ? AND status = 'ACTIVE'`, [userId]);
+      let [carts] = await dbPool.execute(`SELECT * FROM carts WHERE user_id = ? AND status = 'ACTIVE'`, [numericUserId]);
       let cart = carts[0];
       if (!cart) {
-        const [res] = await dbPool.execute(`INSERT INTO carts (user_id, status) VALUES (?, 'ACTIVE')`, [userId]);
-        cart = { id: res.insertId, user_id: userId, status: 'ACTIVE' };
+        const [res] = await dbPool.execute(`INSERT INTO carts (user_id, status) VALUES (?, 'ACTIVE')`, [numericUserId]);
+        cart = { id: res.insertId, user_id: numericUserId, status: 'ACTIVE' };
       }
+
+      try {
+        await dbPool.execute(`ALTER TABLE cart_items ADD COLUMN selected_weight VARCHAR(20) DEFAULT '500g'`);
+      } catch (e) {
+        // column may already exist
+      }
+
       const [items] = await dbPool.execute(
-        `SELECT ci.*, p.name as product_name, p.image_url FROM cart_items ci JOIN products p ON ci.product_id = p.id WHERE ci.cart_id = ?`,
+        `SELECT ci.*, p.name as product_name, p.image_url, p.category 
+         FROM cart_items ci 
+         LEFT JOIN products p ON ci.product_id = p.id 
+         WHERE ci.cart_id = ?`,
         [cart.id]
       );
-      cart.items = items;
-      return cart;
+      return formatCartItems(items);
     } catch (err) {
       console.warn('MySQL getActiveCart error:', err.message);
     }
   }
 
-  let cart = CARTS_DB.find(c => c.user_id === userId && c.status === 'ACTIVE');
+  let cart = CARTS_DB.find(c => Number(c.user_id) === numericUserId && c.status === 'ACTIVE');
   if (!cart) {
-    cart = { id: CARTS_DB.length + 1, user_id: userId, status: 'ACTIVE', items: [] };
+    cart = { id: CARTS_DB.length + 1, user_id: numericUserId, status: 'ACTIVE', items: [] };
     CARTS_DB.push(cart);
   }
-  return cart;
+  return formatCartItems(cart.items || []);
+};
+
+export const saveUserCartToDb = async (userId, items = []) => {
+  const numericUserId = Number(userId);
+  const formattedItems = formatCartItems(items);
+
+  if (dbPool) {
+    try {
+      let [carts] = await dbPool.execute(`SELECT * FROM carts WHERE user_id = ? AND status = 'ACTIVE'`, [numericUserId]);
+      let cart = carts[0];
+      if (!cart) {
+        const [res] = await dbPool.execute(`INSERT INTO carts (user_id, status) VALUES (?, 'ACTIVE')`, [numericUserId]);
+        cart = { id: res.insertId, user_id: numericUserId, status: 'ACTIVE' };
+      }
+
+      try {
+        await dbPool.execute(`ALTER TABLE cart_items ADD COLUMN selected_weight VARCHAR(20) DEFAULT '500g'`);
+      } catch (e) {
+        // column may already exist
+      }
+
+      await dbPool.execute(`DELETE FROM cart_items WHERE cart_id = ?`, [cart.id]);
+
+      for (const item of formattedItems) {
+        await dbPool.execute(
+          `INSERT INTO cart_items (cart_id, product_id, selected_weight, quantity, unit_price) 
+           VALUES (?, ?, ?, ?, ?)`,
+          [cart.id, item.id, item.selectedWeight, item.quantity, item.unitPrice]
+        );
+      }
+      return formattedItems;
+    } catch (err) {
+      console.warn('MySQL saveUserCart error:', err.message);
+    }
+  }
+
+  let cart = CARTS_DB.find(c => Number(c.user_id) === numericUserId && c.status === 'ACTIVE');
+  if (!cart) {
+    cart = { id: CARTS_DB.length + 1, user_id: numericUserId, status: 'ACTIVE', items: [] };
+    CARTS_DB.push(cart);
+  }
+  cart.items = formattedItems;
+  return formattedItems;
+};
+
+export const mergeUserCartInDb = async (userId, guestItems = []) => {
+  const existingItems = await getUserActiveCartFromDb(userId);
+  if (!guestItems || guestItems.length === 0) {
+    return existingItems;
+  }
+
+  const mergedMap = new Map();
+
+  existingItems.forEach(item => {
+    const key = `${item.id}_${item.selectedWeight}`;
+    mergedMap.set(key, { ...item });
+  });
+
+  guestItems.forEach(guestItem => {
+    const key = `${guestItem.id}_${guestItem.selectedWeight}`;
+    if (mergedMap.has(key)) {
+      const existing = mergedMap.get(key);
+      existing.quantity += Number(guestItem.quantity || 1);
+    } else {
+      mergedMap.set(key, { ...guestItem, quantity: Number(guestItem.quantity || 1) });
+    }
+  });
+
+  const mergedList = Array.from(mergedMap.values());
+  return await saveUserCartToDb(userId, mergedList);
+};
+
+export const clearUserCartInDb = async (userId) => {
+  const numericUserId = Number(userId);
+  if (dbPool) {
+    try {
+      const [carts] = await dbPool.execute(`SELECT * FROM carts WHERE user_id = ? AND status = 'ACTIVE'`, [numericUserId]);
+      if (carts.length > 0) {
+        await dbPool.execute(`DELETE FROM cart_items WHERE cart_id = ?`, [carts[0].id]);
+      }
+      return [];
+    } catch (err) {
+      console.warn('MySQL clearUserCart error:', err.message);
+    }
+  }
+
+  const cart = CARTS_DB.find(c => Number(c.user_id) === numericUserId && c.status === 'ACTIVE');
+  if (cart) {
+    cart.items = [];
+  }
+  return [];
 };
 
 // =======================================================
