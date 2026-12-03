@@ -258,11 +258,22 @@ export const NOTIFICATIONS_DB = [];
 
 // MySQL Connection Pool Setup (supports Railway/cloud DATABASE_URL or DB_*/MYSQL* vars)
 let dbPool = null;
+let dbInitPromise = null;
+let lastAttemptAt = 0;
+let lastLoggedReason = null;
 let cartSchemaChecked = false;
+
+const isRemoteDbConfigured = () => Boolean(
+  process.env.DATABASE_URL ||
+  process.env.MYSQL_PUBLIC_URL ||
+  process.env.MYSQL_URL ||
+  (process.env.DB_HOST && process.env.DB_HOST !== 'localhost' && process.env.DB_HOST !== '127.0.0.1')
+);
 
 const buildPoolConfig = () => {
   const sslOption = process.env.DB_SSL === 'true' ? { rejectUnauthorized: false } : undefined;
   const connectionUrl = process.env.DATABASE_URL || process.env.MYSQL_PUBLIC_URL || process.env.MYSQL_URL;
+  const timeoutMs = isRemoteDbConfigured() ? 15000 : 2000;
 
   if (connectionUrl) {
     return {
@@ -270,7 +281,8 @@ const buildPoolConfig = () => {
       waitForConnections: true,
       connectionLimit: 10,
       queueLimit: 0,
-      connectTimeout: 5000,
+      connectTimeout: timeoutMs,
+      enableKeepAlive: true,
       ...(sslOption ? { ssl: sslOption } : {})
     };
   }
@@ -284,17 +296,20 @@ const buildPoolConfig = () => {
     waitForConnections: true,
     connectionLimit: 10,
     queueLimit: 0,
-    connectTimeout: 5000,
+    connectTimeout: timeoutMs,
+    enableKeepAlive: true,
     ...(sslOption ? { ssl: sslOption } : {})
   };
 };
 
 const initDbPool = async () => {
   let pool = null;
+  lastAttemptAt = Date.now();
   try {
     pool = mysql.createPool(buildPoolConfig());
     const conn = await pool.getConnection();
     dbPool = pool;
+    lastLoggedReason = null;
     console.log('✅ MySQL Database Connected successfully');
 
     if (!cartSchemaChecked) {
@@ -309,18 +324,34 @@ const initDbPool = async () => {
   } catch (err) {
     dbPool = null;
     if (pool) {
-      await pool.end().catch(() => {});
+      await pool.end().catch(() => { });
     }
     const reason = err?.message || err?.code || 'connection refused';
-    console.log(`ℹ️ MySQL unavailable (${reason}) — using in-memory fallback store.`);
+    if (reason !== lastLoggedReason) {
+      lastLoggedReason = reason;
+      console.log(`ℹ️ MySQL unavailable (${reason}) — using in-memory fallback store.`);
+    }
   }
   return dbPool;
 };
 
-const dbInitPromise = initDbPool();
+dbInitPromise = initDbPool().finally(() => {
+  dbInitPromise = null;
+});
 
 export const ensureDb = async () => {
-  await dbInitPromise;
+  if (dbPool) return dbPool;
+  if (dbInitPromise) {
+    await dbInitPromise;
+    if (dbPool) return dbPool;
+  }
+  // Retry remote cloud DB after 5s cooldown if cold-start handshake timed out
+  if (!dbPool && isRemoteDbConfigured() && Date.now() - lastAttemptAt > 5000) {
+    dbInitPromise = initDbPool().finally(() => {
+      dbInitPromise = null;
+    });
+    await dbInitPromise;
+  }
   return dbPool;
 };
 
