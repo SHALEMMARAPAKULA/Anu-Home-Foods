@@ -246,6 +246,10 @@ export const TRANSLATIONS = {
       logout: 'Logout',
       updateSuccess: 'Profile updated successfully!',
       updateError: 'Failed to update profile.',
+      deactivateBtn: 'Deactivate Account',
+      deactivating: 'Deactivating...',
+      deactivateConfirm: 'Are you sure you want to deactivate your account? You will be signed out and will need support to reactivate it.',
+      deactivateError: 'Failed to deactivate account.',
       quickShop: 'Shop Fresh Pickles →',
       quickCart: 'View Shopping Cart →',
       quickCheckout: 'Proceed to Checkout →'
@@ -583,6 +587,10 @@ export const TRANSLATIONS = {
       logout: 'లాగౌట్',
       updateSuccess: 'ప్రొఫైల్ విజయవంతంగా అప్‌డేట్ చేయబడింది!',
       updateError: 'ప్రొఫైల్ అప్‌డేట్ విఫలమైంది.',
+      deactivateBtn: 'ఖాతాను నిష్క్రియం చేయండి',
+      deactivating: 'నిష్క్రియం అవుతోంది...',
+      deactivateConfirm: 'మీరు ఖచ్చితంగా మీ ఖాతాను నిష్క్రియం చేయాలనుకుంటున్నారా? మీరు సైన్ అవుట్ అవుతారు.',
+      deactivateError: 'ఖాతాను నిష్క్రియం చేయడంలో విఫలమైంది.',
       quickShop: 'తాజా ఊరగాయలు కొనండి →',
       quickCart: 'షాపింగ్ కార్ట్ చూడండి →',
       quickCheckout: 'చెక్అవుట్‌కు వెళ్ళండి →'

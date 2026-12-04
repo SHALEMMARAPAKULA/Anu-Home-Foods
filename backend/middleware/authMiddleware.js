@@ -1,17 +1,77 @@
 import jwt from 'jsonwebtoken';
 import { findUserById, sanitizeUser } from '../config/db.js';
 
+const DEFAULT_DEV_SECRET = 'anu_home_foods_dev_only_jwt_secret_change_in_prod';
+let warnedMissingSecret = false;
+
+// In-memory revoked token store (keyed by token -> expiry timestamp ms)
+const revokedTokens = new Map();
+
+const pruneRevokedTokens = () => {
+  const now = Date.now();
+  for (const [tok, expMs] of revokedTokens.entries()) {
+    if (expMs <= now) {
+      revokedTokens.delete(tok);
+    }
+  }
+};
+
+export const getJwtSecret = () => {
+  if (process.env.JWT_SECRET) {
+    return process.env.JWT_SECRET;
+  }
+  if ((process.env.NODE_ENV === 'production' || process.env.VERCEL) && !warnedMissingSecret) {
+    warnedMissingSecret = true;
+    console.warn('⚠️ JWT_SECRET is not set in production environment variables.');
+  }
+  return DEFAULT_DEV_SECRET;
+};
+
+export const revokeToken = (token) => {
+  if (!token) return;
+  pruneRevokedTokens();
+  try {
+    const decoded = jwt.decode(token);
+    const expMs = decoded?.exp ? decoded.exp * 1000 : Date.now() + 7 * 24 * 60 * 60 * 1000;
+    revokedTokens.set(token, expMs);
+  } catch {
+    revokedTokens.set(token, Date.now() + 7 * 24 * 60 * 60 * 1000);
+  }
+};
+
+export const isTokenRevoked = (token) => {
+  if (!token) return false;
+  pruneRevokedTokens();
+  return revokedTokens.has(token);
+};
+
+const parseCookieToken = (cookieHeader) => {
+  if (!cookieHeader || typeof cookieHeader !== 'string') return null;
+  const pairs = cookieHeader.split(';');
+  for (const pair of pairs) {
+    const idx = pair.indexOf('=');
+    if (idx === -1) continue;
+    const key = pair.slice(0, idx).trim();
+    if (key === 'anu_foods_token') {
+      return decodeURIComponent(pair.slice(idx + 1).trim());
+    }
+  }
+  return null;
+};
+
+export const extractAuthToken = (req) => {
+  if (req.headers.authorization && req.headers.authorization.startsWith('Bearer ')) {
+    return req.headers.authorization.slice(7).trim();
+  }
+  if (req.headers['x-auth-token'] && typeof req.headers['x-auth-token'] === 'string') {
+    return req.headers['x-auth-token'].trim();
+  }
+  return parseCookieToken(req.headers.cookie);
+};
+
 export const authenticateUser = async (req, res, next) => {
   try {
-    let token = null;
-
-    if (req.headers.authorization && req.headers.authorization.startsWith('Bearer ')) {
-      token = req.headers.authorization.split(' ')[1];
-    } else if (req.headers['x-auth-token']) {
-      token = req.headers['x-auth-token'];
-    } else if (req.query && req.query.token) {
-      token = req.query.token;
-    }
+    const token = extractAuthToken(req);
 
     if (!token) {
       return res.status(401).json({
@@ -20,12 +80,17 @@ export const authenticateUser = async (req, res, next) => {
       });
     }
 
-    const secret = process.env.JWT_SECRET || 'anu_home_foods_super_secret_jwt_key_2026';
-    let decoded;
+    if (isTokenRevoked(token)) {
+      return res.status(401).json({
+        success: false,
+        message: 'Session has been logged out. Please sign in again.'
+      });
+    }
 
+    let decoded;
     try {
-      decoded = jwt.verify(token, secret);
-    } catch (jwtErr) {
+      decoded = jwt.verify(token, getJwtSecret());
+    } catch {
       return res.status(401).json({
         success: false,
         message: 'Session expired or invalid token. Please sign in again.'
@@ -50,7 +115,7 @@ export const authenticateUser = async (req, res, next) => {
     }
 
     req.user = sanitizeUser(user);
-    req.rawUser = user;
+    req.authToken = token;
     next();
   } catch (err) {
     console.error('Authentication middleware error:', err);

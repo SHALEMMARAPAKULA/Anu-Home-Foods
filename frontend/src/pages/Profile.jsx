@@ -1,13 +1,13 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { User, Mail, Phone, Calendar, Clock, ShieldCheck, ShoppingBag, LogOut, CheckCircle, AlertCircle } from 'lucide-react';
+import { User, Mail, Phone, Calendar, Clock, ShieldCheck, ShoppingBag, LogOut, CheckCircle, AlertCircle, UserX } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
 import { useLanguage } from '../context/LanguageContext';
 import '../styles/auth.css';
 
 const Profile = () => {
-  const { user, logout, updateProfile } = useAuth();
+  const { user, logout, updateProfile, toggleAccountStatus } = useAuth();
   const { clearCart } = useCart();
   const { t, language } = useLanguage();
   const navigate = useNavigate();
@@ -17,9 +17,19 @@ const Profile = () => {
     phone: user?.phone || ''
   });
 
+  useEffect(() => {
+    if (user) {
+      setFormData({
+        name: user.name || user.full_name || '',
+        phone: user.phone || ''
+      });
+    }
+  }, [user]);
+
   const [message, setMessage] = useState(null);
   const [error, setError] = useState(null);
   const [isUpdating, setIsUpdating] = useState(false);
+  const [isDeactivating, setIsDeactivating] = useState(false);
 
   if (!user) return null;
 
@@ -47,6 +57,22 @@ const Profile = () => {
     clearCart();
     await logout();
     navigate('/login');
+  };
+
+  const handleDeactivateAccount = async () => {
+    if (!window.confirm(t('profile.deactivateConfirm'))) return;
+    setError(null);
+    setMessage(null);
+    setIsDeactivating(true);
+    const res = await toggleAccountStatus(false);
+    setIsDeactivating(false);
+
+    if (res.success) {
+      clearCart();
+      navigate('/login');
+    } else {
+      setError(res.message || t('profile.deactivateError'));
+    }
   };
 
   const formatDate = (dateStr) => {
@@ -252,24 +278,46 @@ const Profile = () => {
               {isUpdating ? t('profile.saving') : t('profile.saveChanges')}
             </button>
 
-            <button
-              type="button"
-              onClick={handleLogout}
-              style={{
-                padding: '12px 24px',
-                borderRadius: 'var(--border-radius-pill)',
-                border: '1px solid var(--chili-red)',
-                background: 'rgba(184, 24, 32, 0.05)',
-                color: 'var(--chili-red)',
-                fontWeight: 700,
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '8px'
-              }}
-            >
-              <LogOut size={16} /> {t('profile.logout')}
-            </button>
+            <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                onClick={handleDeactivateAccount}
+                disabled={isDeactivating}
+                style={{
+                  padding: '12px 20px',
+                  borderRadius: 'var(--border-radius-pill)',
+                  border: '1px solid #d1d5db',
+                  background: '#f9fafb',
+                  color: '#6b7280',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '8px'
+                }}
+              >
+                <UserX size={16} /> {isDeactivating ? t('profile.deactivating') : t('profile.deactivateBtn')}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleLogout}
+                style={{
+                  padding: '12px 24px',
+                  borderRadius: 'var(--border-radius-pill)',
+                  border: '1px solid var(--chili-red)',
+                  background: 'rgba(184, 24, 32, 0.05)',
+                  color: 'var(--chili-red)',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '8px'
+                }}
+              >
+                <LogOut size={16} /> {t('profile.logout')}
+              </button>
+            </div>
           </div>
         </form>
       </div>

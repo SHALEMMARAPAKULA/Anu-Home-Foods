@@ -421,6 +421,9 @@ export const createUserInDb = async (userData) => {
       );
       return { id: res.insertId, ...newUserRecord };
     } catch (err) {
+      if (err && err.code === 'ER_DUP_ENTRY') {
+        throw err;
+      }
       console.warn('MySQL createUser error:', err.message);
     }
   }
