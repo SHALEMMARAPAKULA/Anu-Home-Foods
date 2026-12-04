@@ -116,18 +116,24 @@ export const api = {
         headers: getAuthHeaders(token),
         body: JSON.stringify(orderData)
       });
-      if (res.ok) {
-        return await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return {
+          success: false,
+          status: res.status,
+          code: data.code,
+          message: data.message || 'Order could not be placed.'
+        };
       }
+      return data;
     } catch {
-      // Fall back to local order confirmation when API is offline
+      // Fall back to local order confirmation when API is unreachable
+      return {
+        success: true,
+        orderId: 'AHF-' + Math.floor(100000 + Math.random() * 900000),
+        message: 'Order placed successfully! Fresh pickles are being prepared.'
+      };
     }
-
-    return {
-      success: true,
-      orderId: 'AHF-' + Math.floor(100000 + Math.random() * 900000),
-      message: 'Order placed successfully! Fresh pickles are being prepared.'
-    };
   },
 
   // -------------------------------------------------------
@@ -255,13 +261,88 @@ export const api = {
         method: 'GET',
         headers: getAuthHeaders(token)
       });
-      if (res.ok) {
-        return await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return {
+          success: false,
+          status: res.status,
+          unauthorized: res.status === 401 || res.status === 403,
+          message: data.message || 'Failed to load cart.'
+        };
       }
+      return data;
     } catch {
-      // Fall back to local cart storage when API is offline
+      return { success: false, offline: true, message: 'Server unreachable.' };
     }
-    return { success: false };
+  },
+
+  addCartItem: async ({ productId, variantId = null, selectedWeight = '500g', quantity = 1 }, token) => {
+    try {
+      const res = await fetchWithTimeout(`${API_BASE_URL}/cart/items`, {
+        method: 'POST',
+        headers: getAuthHeaders(token),
+        body: JSON.stringify({ productId, variantId, selectedWeight, quantity })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return {
+          success: false,
+          status: res.status,
+          code: data.code,
+          availableStock: data.availableStock,
+          unauthorized: res.status === 401 || res.status === 403,
+          message: data.message || 'Could not add item to cart.'
+        };
+      }
+      return data;
+    } catch {
+      return { success: false, offline: true, message: 'Cannot connect to server.' };
+    }
+  },
+
+  updateCartItem: async (itemId, quantity, token) => {
+    try {
+      const res = await fetchWithTimeout(`${API_BASE_URL}/cart/items/${itemId}`, {
+        method: 'PUT',
+        headers: getAuthHeaders(token),
+        body: JSON.stringify({ quantity })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return {
+          success: false,
+          status: res.status,
+          code: data.code,
+          availableStock: data.availableStock,
+          unauthorized: res.status === 401 || res.status === 403,
+          message: data.message || 'Could not update cart item quantity.'
+        };
+      }
+      return data;
+    } catch {
+      return { success: false, offline: true, message: 'Cannot connect to server.' };
+    }
+  },
+
+  removeCartItem: async (itemId, token) => {
+    try {
+      const res = await fetchWithTimeout(`${API_BASE_URL}/cart/items/${itemId}`, {
+        method: 'DELETE',
+        headers: getAuthHeaders(token)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return {
+          success: false,
+          status: res.status,
+          unauthorized: res.status === 401 || res.status === 403,
+          message: data.message || 'Could not remove item from cart.'
+        };
+      }
+      return data;
+    } catch {
+      return { success: false, offline: true, message: 'Cannot connect to server.' };
+    }
   },
 
   syncCart: async (items, token) => {
@@ -271,13 +352,14 @@ export const api = {
         headers: getAuthHeaders(token),
         body: JSON.stringify({ items })
       });
-      if (res.ok) {
-        return await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return { success: false, status: res.status, message: data.message || 'Failed to sync cart.' };
       }
+      return data;
     } catch {
-      // Local storage already persisted in CartContext
+      return { success: false, offline: true, message: 'Cannot connect to server.' };
     }
-    return { success: false };
   },
 
   mergeCart: async (guestItems, token) => {
@@ -287,13 +369,19 @@ export const api = {
         headers: getAuthHeaders(token),
         body: JSON.stringify({ guestItems })
       });
-      if (res.ok) {
-        return await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return {
+          success: false,
+          status: res.status,
+          unauthorized: res.status === 401 || res.status === 403,
+          message: data.message || 'Failed to merge guest cart.'
+        };
       }
+      return data;
     } catch {
-      // Fall back to local cart merge in CartContext
+      return { success: false, offline: true, message: 'Cannot connect to server.' };
     }
-    return { success: false };
   },
 
   clearCart: async (token) => {
@@ -302,13 +390,19 @@ export const api = {
         method: 'DELETE',
         headers: getAuthHeaders(token)
       });
-      if (res.ok) {
-        return await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return {
+          success: false,
+          status: res.status,
+          unauthorized: res.status === 401 || res.status === 403,
+          message: data.message || 'Failed to clear cart.'
+        };
       }
+      return data;
     } catch {
-      // Local storage already cleared in CartContext
+      return { success: false, offline: true, message: 'Cannot connect to server.' };
     }
-    return { success: false };
   },
 
   // -------------------------------------------------------

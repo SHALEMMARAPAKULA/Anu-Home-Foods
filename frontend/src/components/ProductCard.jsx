@@ -1,6 +1,6 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Heart, ShoppingBag, Eye } from 'lucide-react';
+import { Heart, ShoppingBag, Eye, Check } from 'lucide-react';
 import Rating from './Rating';
 import { useCart } from '../context/CartContext';
 import { useWishlist } from '../context/WishlistContext';
@@ -10,9 +10,26 @@ const ProductCard = ({ product }) => {
   const { addToCart } = useCart();
   const { toggleWishlist, isInWishlist } = useWishlist();
   const { getLocalizedProduct, t } = useLanguage();
+  const [adding, setAdding] = useState(false);
+  const [justAdded, setJustAdded] = useState(false);
+  const [cardError, setCardError] = useState(null);
 
   const localizedProduct = getLocalizedProduct(product);
   const isFavorite = isInWishlist(product.id);
+
+  const handleQuickAdd = async () => {
+    if (adding) return;
+    setAdding(true);
+    setCardError(null);
+    const res = await addToCart(product, '500g', 1);
+    setAdding(false);
+    if (res && res.success === false) {
+      setCardError(res.message);
+    } else {
+      setJustAdded(true);
+      setTimeout(() => setJustAdded(false), 1500);
+    }
+  };
 
   return (
     <div className="product-card">
@@ -64,14 +81,21 @@ const ProductCard = ({ product }) => {
         <div className="card-actions">
           <button
             className="btn-card-add"
-            onClick={() => addToCart(product, '500g', 1)}
+            disabled={adding}
+            onClick={handleQuickAdd}
           >
-            <ShoppingBag size={15} /> {t('common.addToCart')}
+            {justAdded ? <Check size={15} /> : <ShoppingBag size={15} />}{' '}
+            {adding ? t('common.addingToCart') : justAdded ? t('common.added') : t('common.addToCart')}
           </button>
           <Link to={`/product/${localizedProduct.id}`} className="btn-card-view" title={t('common.viewDetails')}>
             <Eye size={15} />
           </Link>
         </div>
+        {cardError && (
+          <p role="alert" style={{ color: '#9b1c1c', fontSize: '0.76rem', marginTop: '8px', fontWeight: 600 }}>
+            {cardError}
+          </p>
+        )}
       </div>
     </div>
   );

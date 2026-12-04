@@ -1,17 +1,17 @@
 import React, { useState, useEffect } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { ShieldCheck, CheckCircle2, CreditCard, Truck } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { CheckCircle2, CreditCard } from 'lucide-react';
 import { useCart } from '../context/CartContext';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
+import Loading from '../components/Loading';
 import api from '../services/api';
 import '../styles/checkout.css';
 
 const Checkout = () => {
-  const { cartItems, subtotal, discountAmount, shippingFee, grandTotal, clearCart } = useCart();
+  const { cartItems, cartLoading, coupon, subtotal, discountAmount, shippingFee, grandTotal, clearCart } = useCart();
   const { user } = useAuth();
   const { t, getLocalizedProduct } = useLanguage();
-  const navigate = useNavigate();
 
   const [formData, setFormData] = useState({
     fullName: user?.name || user?.full_name || '',
@@ -37,6 +37,7 @@ const Checkout = () => {
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [orderSuccess, setOrderSuccess] = useState(null);
+  const [orderError, setOrderError] = useState(null);
 
   const handleInputChange = (e) => {
     setFormData({ ...formData, [e.target.name]: e.target.value });
@@ -45,17 +46,25 @@ const Checkout = () => {
   const handlePlaceOrder = async (e) => {
     e.preventDefault();
     setIsSubmitting(true);
+    setOrderError(null);
 
     const orderPayload = {
       customer: formData,
-      items: cartItems,
-      total_amount: grandTotal
+      items: cartItems.map(item => ({
+        productId: item.productId || item.id,
+        variantId: item.variantId || null,
+        selectedWeight: item.selectedWeight,
+        quantity: item.quantity
+      })),
+      couponCode: coupon
     };
 
     const res = await api.placeOrder(orderPayload);
-    if (res.success) {
+    if (res && res.success) {
       setOrderSuccess(res);
-      clearCart();
+      await clearCart();
+    } else {
+      setOrderError(res?.message || t('checkout.orderError'));
     }
     setIsSubmitting(false);
   };
@@ -78,6 +87,14 @@ const Checkout = () => {
             {t('checkout.returnHome')}
           </Link>
         </div>
+      </div>
+    );
+  }
+
+  if (cartLoading && (!cartItems || cartItems.length === 0)) {
+    return (
+      <div className="container" style={{ padding: '60px 0' }}>
+        <Loading />
       </div>
     );
   }
@@ -299,6 +316,12 @@ const Checkout = () => {
               <span>{t('checkout.grandTotal')}</span>
               <span>₹{grandTotal}</span>
             </div>
+
+            {orderError && (
+              <div role="alert" style={{ background: '#fde8e8', color: '#9b1c1c', border: '1px solid #f8b4b4', padding: '10px 14px', borderRadius: '8px', marginTop: '16px', fontSize: '0.88rem', fontWeight: 600 }}>
+                {orderError}
+              </div>
+            )}
 
             <button
               type="submit"

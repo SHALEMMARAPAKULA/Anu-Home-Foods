@@ -1,8 +1,10 @@
-import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
 import { useAuth } from './AuthContext';
 import api from '../services/api';
 
 const CartContext = createContext();
+
+const GUEST_CART_KEY = 'anu_foods_cart';
 
 const safeParseStorage = (key, fallback) => {
   try {
@@ -14,140 +16,283 @@ const safeParseStorage = (key, fallback) => {
   }
 };
 
-export const CartProvider = ({ children }) => {
-  const { user, token } = useAuth();
+const resolveVariantIdForProduct = (product, selectedWeight) => {
+  if (!product) return null;
+  if (Array.isArray(product.variants)) {
+    const match = product.variants.find(
+      v => String(v.variant_name || v.weight || '').toLowerCase() === String(selectedWeight || '').toLowerCase()
+    );
+    if (match?.id) return match.id;
+  }
+  return product.variantId || null;
+};
 
-  const [cartItems, setCartItems] = useState(() => safeParseStorage('anu_foods_cart', []));
+export const CartProvider = ({ children }) => {
+  const { user, token, loading: authLoading } = useAuth();
+
+  // Initialize from guest localStorage ONLY when unauthenticated;
+  // authenticated users always hydrate from MySQL GET /api/cart (or merge guest items first).
+  const [cartItems, setCartItems] = useState(() => {
+    const savedToken = localStorage.getItem('anu_foods_token');
+    return savedToken ? [] : safeParseStorage(GUEST_CART_KEY, []);
+  });
+  const [cartLoading, setCartLoading] = useState(false);
+  const [cartError, setCartError] = useState(null);
 
   const [coupon, setCoupon] = useState('');
   const [discountPercent, setDiscountPercent] = useState(0);
 
-  const prevUserRef = useRef(user);
-  const isSyncingRef = useRef(false);
+  // Start as null so even on full page refresh with an existing session, GET /api/cart runs
+  const prevUserRef = useRef(null);
 
-  // Sync & restore user-specific persistent cart when authentication state changes
+  const clearCartError = useCallback(() => setCartError(null), []);
+
+  const refreshCart = useCallback(async () => {
+    const currentToken = token || localStorage.getItem('anu_foods_token');
+    if (!user?.id || !currentToken) return;
+    setCartLoading(true);
+    setCartError(null);
+    const res = await api.getCart(currentToken);
+    if (res?.success && Array.isArray(res.data)) {
+      setCartItems(res.data);
+    } else if (!res?.offline) {
+      setCartError(res?.message || 'Failed to load your saved cart.');
+    }
+    setCartLoading(false);
+  }, [user, token]);
+
+  // Synchronize cart on login, refresh, and logout
   useEffect(() => {
+    if (authLoading) return;
+
     const handleAuthCartSync = async () => {
       const prevUser = prevUserRef.current;
 
       if (user && user.id && (!prevUser || prevUser.id !== user.id)) {
-        isSyncingRef.current = true;
         const currentToken = token || localStorage.getItem('anu_foods_token');
-        const userCartKey = `anu_foods_cart_user_${user.id}`;
+        if (!currentToken) return;
 
-        // Preserve guest items added prior to logging in
-        const guestItems = cartItems || [];
+        setCartLoading(true);
+        setCartError(null);
 
-        let mergedItems = null;
+        // Read any guest items accumulated prior to login
+        const guestItems = safeParseStorage(GUEST_CART_KEY, []);
 
-        // 1. Fetch & merge persistent cart from backend REST API / DB
-        if (currentToken) {
-          try {
-            const res = await api.mergeCart(guestItems, currentToken);
-            if (res && res.success && Array.isArray(res.data)) {
-              mergedItems = res.data;
+        if (Array.isArray(guestItems) && guestItems.length > 0) {
+          const payloadItems = guestItems.map(item => ({
+            productId: item.productId || item.id,
+            variantId: item.variantId || null,
+            selectedWeight: item.selectedWeight || '500g',
+            quantity: Number(item.quantity || 1)
+          }));
+
+          const mergeRes = await api.mergeCart(payloadItems, currentToken);
+          if (mergeRes && mergeRes.success && Array.isArray(mergeRes.data)) {
+            setCartItems(mergeRes.data);
+            // Database cart is now authoritative — clear guest localStorage cart
+            localStorage.removeItem(GUEST_CART_KEY);
+            if (Array.isArray(mergeRes.warnings) && mergeRes.warnings.length > 0) {
+              setCartError(mergeRes.warnings[0]);
             }
-          } catch (e) {
-            console.warn('API mergeCart failed, falling back to local user storage:', e);
-          }
-        }
-
-        // 2. Client-side fallback if backend API is offline
-        if (!mergedItems) {
-          const userSavedItems = safeParseStorage(userCartKey, []);
-
-          if (guestItems.length > 0) {
-            const mergedMap = new Map();
-            userSavedItems.forEach(i => mergedMap.set(`${i.id}_${i.selectedWeight}`, { ...i }));
-            guestItems.forEach(activeItem => {
-              const key = `${activeItem.id}_${activeItem.selectedWeight}`;
-              if (mergedMap.has(key)) {
-                mergedMap.get(key).quantity += activeItem.quantity;
-              } else {
-                mergedMap.set(key, { ...activeItem });
-              }
-            });
-            mergedItems = Array.from(mergedMap.values());
           } else {
-            mergedItems = userSavedItems;
+            // Do not drop guest items silently if server could not merge; fetch DB cart if reachable
+            if (!mergeRes?.offline) {
+              setCartError(mergeRes?.message || 'Could not merge guest cart items.');
+            }
+            const getRes = await api.getCart(currentToken);
+            if (getRes?.success && Array.isArray(getRes.data)) {
+              setCartItems(getRes.data);
+            }
+          }
+        } else {
+          // Pure login or page refresh: fetch authoritative database cart
+          const getRes = await api.getCart(currentToken);
+          if (getRes && getRes.success && Array.isArray(getRes.data)) {
+            setCartItems(getRes.data);
+            localStorage.removeItem(GUEST_CART_KEY);
+          } else if (!getRes?.offline) {
+            setCartError(getRes?.message || 'Failed to restore your saved cart.');
           }
         }
 
-        if (mergedItems) {
-          setCartItems(mergedItems);
-          localStorage.setItem('anu_foods_cart', JSON.stringify(mergedItems));
-          localStorage.setItem(userCartKey, JSON.stringify(mergedItems));
-        }
-
-        setTimeout(() => {
-          isSyncingRef.current = false;
-        }, 300);
-
+        setCartLoading(false);
       } else if (prevUser && !user) {
-        // User logged out: clear active displayed cart
+        // User logged out: clear ONLY UI state & guest storage (never wipe DB cart!)
         setCartItems([]);
         setCoupon('');
         setDiscountPercent(0);
-        localStorage.removeItem('anu_foods_cart');
+        setCartError(null);
+        localStorage.removeItem(GUEST_CART_KEY);
       }
 
-      prevUserRef.current = user;
+      prevUserRef.current = user || null;
     };
 
     handleAuthCartSync();
-  }, [user, token]);
+  }, [user, token, authLoading]);
 
-  // Save active cart to local storage and sync with backend DB for logged in user
+  // Persist guest cart in localStorage strictly while unauthenticated
   useEffect(() => {
-    localStorage.setItem('anu_foods_cart', JSON.stringify(cartItems));
-
-    if (user && user.id) {
-      const userCartKey = `anu_foods_cart_user_${user.id}`;
-      localStorage.setItem(userCartKey, JSON.stringify(cartItems));
-
-      if (!isSyncingRef.current) {
-        const currentToken = token || localStorage.getItem('anu_foods_token');
-        if (currentToken) {
-          api.syncCart(cartItems, currentToken);
-        }
-      }
+    if (authLoading) return;
+    if (!user) {
+      localStorage.setItem(GUEST_CART_KEY, JSON.stringify(cartItems));
     }
-  }, [cartItems, user, token]);
+  }, [cartItems, user, authLoading]);
 
-  const addToCart = (product, selectedWeight = '500g', quantity = 1) => {
+  const addToCart = async (product, selectedWeight = '500g', quantity = 1) => {
+    setCartError(null);
+    const currentToken = token || localStorage.getItem('anu_foods_token');
+
+    if (user && user.id && currentToken) {
+      setCartLoading(true);
+      const variantId = resolveVariantIdForProduct(product, selectedWeight);
+      const res = await api.addCartItem(
+        {
+          productId: product.id,
+          variantId,
+          selectedWeight,
+          quantity
+        },
+        currentToken
+      );
+      setCartLoading(false);
+
+      if (res && res.success && Array.isArray(res.data)) {
+        setCartItems(res.data);
+        return { success: true, data: res.data };
+      }
+
+      const errorMsg = res?.message || 'Could not add item to cart.';
+      setCartError(errorMsg);
+      return { success: false, message: errorMsg, status: res?.status };
+    }
+
+    // Guest cart (localStorage)
+    const maxStock = Number(product.stock ?? 50);
+    let validationError = null;
+
     setCartItems(prev => {
-      const existingIndex = prev.findIndex(item => item.id === product.id && item.selectedWeight === selectedWeight);
-      const unitPrice = product.weightPrices?.[selectedWeight] || product.price;
+      const existingIndex = prev.findIndex(
+        item => item.id === product.id && item.selectedWeight === selectedWeight
+      );
+      const existingQty = existingIndex > -1 ? Number(prev[existingIndex].quantity) : 0;
+      const desiredQty = existingQty + Number(quantity || 1);
 
+      if (maxStock <= 0 || desiredQty > maxStock) {
+        validationError = maxStock <= 0
+          ? `${product.name} (${selectedWeight}) is currently out of stock.`
+          : `Only ${maxStock} units available in stock for ${product.name} (${selectedWeight}).`;
+        return prev;
+      }
+
+      const unitPrice = Number(product.weightPrices?.[selectedWeight] ?? product.price);
       if (existingIndex > -1) {
         const updated = [...prev];
-        updated[existingIndex].quantity += quantity;
+        updated[existingIndex] = { ...updated[existingIndex], quantity: desiredQty };
         return updated;
       }
 
-      return [...prev, {
-        ...product,
-        selectedWeight,
-        unitPrice,
-        quantity
-      }];
+      return [
+        ...prev,
+        {
+          ...product,
+          variantId: resolveVariantIdForProduct(product, selectedWeight),
+          selectedWeight,
+          unitPrice,
+          quantity: Number(quantity || 1)
+        }
+      ];
     });
-  };
 
-  const removeFromCart = (productId, selectedWeight) => {
-    setCartItems(prev => prev.filter(item => !(item.id === productId && item.selectedWeight === selectedWeight)));
-  };
-
-  const updateQuantity = (productId, selectedWeight, quantity) => {
-    if (quantity <= 0) {
-      removeFromCart(productId, selectedWeight);
-      return;
+    if (validationError) {
+      setCartError(validationError);
+      return { success: false, message: validationError };
     }
-    setCartItems(prev => prev.map(item =>
-      (item.id === productId && item.selectedWeight === selectedWeight)
-        ? { ...item, quantity }
-        : item
-    ));
+    return { success: true };
+  };
+
+  const removeFromCart = async (productId, selectedWeight) => {
+    setCartError(null);
+    const currentToken = token || localStorage.getItem('anu_foods_token');
+
+    if (user && user.id && currentToken) {
+      const target = cartItems.find(
+        item => item.id === productId && item.selectedWeight === selectedWeight
+      );
+      if (!target?.itemId) {
+        await refreshCart();
+        return { success: false, message: 'Cart item not found.' };
+      }
+
+      setCartLoading(true);
+      const res = await api.removeCartItem(target.itemId, currentToken);
+      setCartLoading(false);
+
+      if (res && res.success && Array.isArray(res.data)) {
+        setCartItems(res.data);
+        return { success: true, data: res.data };
+      }
+
+      const errorMsg = res?.message || 'Could not remove item from cart.';
+      setCartError(errorMsg);
+      return { success: false, message: errorMsg };
+    }
+
+    setCartItems(prev =>
+      prev.filter(item => !(item.id === productId && item.selectedWeight === selectedWeight))
+    );
+    return { success: true };
+  };
+
+  const updateQuantity = async (productId, selectedWeight, quantity) => {
+    if (quantity <= 0) {
+      return await removeFromCart(productId, selectedWeight);
+    }
+
+    setCartError(null);
+    const currentToken = token || localStorage.getItem('anu_foods_token');
+
+    if (user && user.id && currentToken) {
+      const target = cartItems.find(
+        item => item.id === productId && item.selectedWeight === selectedWeight
+      );
+      if (!target?.itemId) {
+        await refreshCart();
+        return { success: false, message: 'Cart item not found.' };
+      }
+
+      setCartLoading(true);
+      const res = await api.updateCartItem(target.itemId, quantity, currentToken);
+      setCartLoading(false);
+
+      if (res && res.success && Array.isArray(res.data)) {
+        setCartItems(res.data);
+        return { success: true, data: res.data };
+      }
+
+      const errorMsg = res?.message || 'Could not update item quantity.';
+      setCartError(errorMsg);
+      return { success: false, message: errorMsg };
+    }
+
+    let validationError = null;
+    setCartItems(prev =>
+      prev.map(item => {
+        if (item.id !== productId || item.selectedWeight !== selectedWeight) return item;
+        const maxStock = Number(item.stock ?? 99);
+        if (quantity > maxStock) {
+          validationError = `Only ${maxStock} units available in stock for ${item.name} (${selectedWeight}).`;
+          return item;
+        }
+        return { ...item, quantity };
+      })
+    );
+
+    if (validationError) {
+      setCartError(validationError);
+      return { success: false, message: validationError };
+    }
+    return { success: true };
   };
 
   const applyCoupon = (code) => {
@@ -164,21 +309,36 @@ export const CartProvider = ({ children }) => {
     return { success: false, messageKey: 'cart.couponInvalid', message: 'Invalid coupon code. Try ANU10!' };
   };
 
-  const clearCart = () => {
+  const clearCart = async () => {
+    setCartError(null);
+    const currentToken = token || localStorage.getItem('anu_foods_token');
+
+    if (user && user.id && currentToken) {
+      setCartLoading(true);
+      const res = await api.clearCart(currentToken);
+      setCartLoading(false);
+
+      if (res && res.success) {
+        setCartItems([]);
+        setCoupon('');
+        setDiscountPercent(0);
+        localStorage.removeItem(GUEST_CART_KEY);
+        return { success: true };
+      }
+
+      const errorMsg = res?.message || 'Failed to clear cart.';
+      setCartError(errorMsg);
+      return { success: false, message: errorMsg };
+    }
+
     setCartItems([]);
     setCoupon('');
     setDiscountPercent(0);
-    localStorage.removeItem('anu_foods_cart');
-    if (user && user.id) {
-      localStorage.removeItem(`anu_foods_cart_user_${user.id}`);
-      const currentToken = token || localStorage.getItem('anu_foods_token');
-      if (currentToken) {
-        api.clearCart(currentToken);
-      }
-    }
+    localStorage.removeItem(GUEST_CART_KEY);
+    return { success: true };
   };
 
-  const subtotal = cartItems.reduce((sum, item) => sum + (item.unitPrice * item.quantity), 0);
+  const subtotal = cartItems.reduce((sum, item) => sum + (Number(item.unitPrice) * Number(item.quantity)), 0);
   const discountAmount = Math.round((subtotal * discountPercent) / 100);
   const shippingFee = subtotal >= 500 || coupon === 'FREESHIP' || subtotal === 0 ? 0 : 50;
   const grandTotal = Math.max(0, subtotal - discountAmount + shippingFee);
@@ -186,6 +346,10 @@ export const CartProvider = ({ children }) => {
   return (
     <CartContext.Provider value={{
       cartItems,
+      cartLoading,
+      cartError,
+      clearCartError,
+      refreshCart,
       addToCart,
       removeFromCart,
       updateQuantity,
