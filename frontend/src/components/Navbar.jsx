@@ -145,7 +145,7 @@ const Navbar = () => {
             </button>
 
             {/* Wishlist Heart Icon */}
-            <Link to="/shop?wishlist=true" className="nav-icon-btn" title={t('nav.wishlistTitle')}>
+            <Link to="/wishlist" className="nav-icon-btn" title={t('nav.wishlistTitle')}>
               <Heart size={19} />
               {wishlist.length > 0 && (
                 <span className="cart-badge-count wishlist-badge">
@@ -239,7 +239,7 @@ const Navbar = () => {
                 <NavLink to="/cart" onClick={() => setMobileMenuOpen(false)}>
                   <ShoppingBag size={18} color="var(--mustard-gold)" /> {t('nav.cart')} ({totalCartCount})
                 </NavLink>
-                <NavLink to="/shop?wishlist=true" onClick={() => setMobileMenuOpen(false)}>
+                <NavLink to="/wishlist" onClick={() => setMobileMenuOpen(false)}>
                   <Heart size={18} color="var(--mustard-gold)" /> {t('nav.wishlist')} ({wishlist.length})
                 </NavLink>
 

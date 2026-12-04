@@ -24,6 +24,7 @@ const ProductDetails = () => {
   const [addedToast, setAddedToast] = useState(false);
   const [actionError, setActionError] = useState(null);
   const [isUpdatingCart, setIsUpdatingCart] = useState(false);
+  const [isUpdatingWishlist, setIsUpdatingWishlist] = useState(false);
 
   const { addToCart } = useCart();
   const { toggleWishlist, isInWishlist } = useWishlist();
@@ -121,6 +122,17 @@ const ProductDetails = () => {
     }
 
     navigate('/checkout');
+  };
+
+  const handleToggleWishlist = async () => {
+    if (isUpdatingWishlist) return;
+    setActionError(null);
+    setIsUpdatingWishlist(true);
+    const res = await toggleWishlist(product);
+    setIsUpdatingWishlist(false);
+    if (res && res.success === false) {
+      setActionError(res.message);
+    }
   };
 
   return (
@@ -256,9 +268,10 @@ const ProductDetails = () => {
 
               <button
                 className={`wishlist-btn ${isFavorite ? 'active' : ''}`}
+                disabled={isUpdatingWishlist}
                 style={{ position: 'relative', top: 'auto', right: 'auto', width: '48px', height: '48px' }}
-                onClick={() => toggleWishlist(product)}
-                title={t('common.saveToWishlist')}
+                onClick={handleToggleWishlist}
+                title={isFavorite ? t('common.removeFromWishlist') : t('common.saveToWishlist')}
               >
                 <Heart size={20} fill={isFavorite ? '#B81820' : 'none'} color={isFavorite ? '#B81820' : '#666'} />
               </button>

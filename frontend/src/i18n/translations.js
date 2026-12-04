@@ -168,6 +168,16 @@ export const TRANSLATIONS = {
       couponInvalid: 'Invalid coupon code. Try ANU10!',
       clearCartBtn: 'Empty Cart'
     },
+    wishlist: {
+      breadcrumb: 'Wishlist',
+      title: 'My Saved Pickles',
+      itemsSaved: 'pickles saved',
+      emptyTitle: 'Your Wishlist is Empty',
+      emptyMessage: 'Tap the heart icon on any pickle to save it here across sessions.',
+      emptyAction: 'Browse Pickles',
+      loginPrompt: 'Sign in to save your wishlist permanently across devices.',
+      loginLink: 'Sign In to Sync'
+    },
     checkout: {
       successTitle: 'Order Placed Successfully! 🎉',
       orderIdLabel: 'Order ID:',
@@ -532,6 +542,16 @@ export const TRANSLATIONS = {
       couponAppliedFreeShip: 'ఉచిత షిప్పింగ్ కూపన్ వర్తించబడింది!',
       couponInvalid: 'చెల్లని కూపన్ కోడ్. ANU10 ప్రయత్నించండి!',
       clearCartBtn: 'కార్ట్ ఖాళీ చేయండి'
+    },
+    wishlist: {
+      breadcrumb: 'ఇష్టమైనవి',
+      title: 'నా ఇష్టమైన ఊరగాయలు',
+      itemsSaved: 'ఊరగాయలు సేవ్ చేయబడ్డాయి',
+      emptyTitle: 'మీ ఇష్టమైన జాబితా ఖాళీగా ఉంది',
+      emptyMessage: 'ఏదైనా ఊరగాయను ఇక్కడ సేవ్ చేయడానికి హార్ట్ ఐకాన్ పై నొక్కండి.',
+      emptyAction: 'ఊరగాయలు చూడండి',
+      loginPrompt: 'మీ ఇష్టమైన వాటిని అన్ని పరికరాలలో శాశ్వతంగా సేవ్ చేయడానికి సైన్ ఇన్ చేయండి.',
+      loginLink: 'సింక్ చేయడానికి సైన్ ఇన్ చేయండి'
     },
     checkout: {
       successTitle: 'ఆర్డర్ విజయవంతంగా పూర్తయింది! 🎉',
