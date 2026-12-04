@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { Mail, Lock, AlertCircle, ArrowRight } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useLanguage } from '../context/LanguageContext';
 import '../styles/auth.css';
 
 const Login = () => {
@@ -11,6 +12,7 @@ const Login = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const { login } = useAuth();
+  const { t } = useLanguage();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -22,7 +24,7 @@ const Login = () => {
 
     const trimmedEmail = email.trim().toLowerCase();
     if (!trimmedEmail || !password) {
-      setError('Please enter both email address and password.');
+      setError(t('auth.loginErrorEmpty'));
       return;
     }
 
@@ -33,7 +35,7 @@ const Login = () => {
     if (res.success) {
       navigate(from, { replace: true });
     } else {
-      setError(res.message || 'Login failed. Please check your credentials.');
+      setError(res.message || t('auth.loginErrorFailed'));
     }
   };
 
@@ -42,11 +44,11 @@ const Login = () => {
       <div className="auth-card">
         <div className="auth-logo">
           <div className="ahf-badge">AHF</div>
-          <span className="brand-name" style={{ fontSize: '1.4rem' }}>ANU HOME FOODS</span>
+          <span className="brand-name" style={{ fontSize: '1.4rem' }}>{t('brand.name')}</span>
         </div>
 
-        <h1 className="auth-title">Welcome Back</h1>
-        <p className="auth-subtitle">Sign in to your account to manage your orders & profile</p>
+        <h1 className="auth-title">{t('auth.loginTitle')}</h1>
+        <p className="auth-subtitle">{t('auth.loginSubtitle')}</p>
 
         {error && (
           <div style={{
@@ -68,7 +70,7 @@ const Login = () => {
 
         <form onSubmit={handleSubmit}>
           <div className="form-group" style={{ textAlign: 'left' }}>
-            <label className="form-label">Email Address *</label>
+            <label className="form-label">{t('auth.emailLabel')}</label>
             <div style={{ position: 'relative' }}>
               <Mail size={18} color="#888" style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' }} />
               <input
@@ -84,7 +86,7 @@ const Login = () => {
           </div>
 
           <div className="form-group" style={{ textAlign: 'left' }}>
-            <label className="form-label">Password *</label>
+            <label className="form-label">{t('auth.passwordLabel')}</label>
             <div style={{ position: 'relative' }}>
               <Lock size={18} color="#888" style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' }} />
               <input
@@ -105,13 +107,13 @@ const Login = () => {
             className="btn-primary-gradient"
             style={{ width: '100%', padding: '12px', justifyContent: 'center', marginTop: '10px' }}
           >
-            {isSubmitting ? 'Signing In...' : 'Sign In to Account'}
+            {isSubmitting ? t('auth.signingIn') : t('auth.signInBtn')}
             {!isSubmitting && <ArrowRight size={18} style={{ marginLeft: '8px' }} />}
           </button>
         </form>
 
         <div className="auth-footer-link" style={{ marginTop: '25px' }}>
-          Don't have an account? <Link to="/register" state={{ from: location.state?.from }}>Create Account</Link>
+          {t('auth.noAccount')} <Link to="/register" state={{ from: location.state?.from }}>{t('auth.createAccountLink')}</Link>
         </div>
       </div>
     </div>

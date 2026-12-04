@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { MessageCircle, X, Send, Sparkles, ShoppingBag, Check, Flame, ArrowRight, RefreshCw } from 'lucide-react';
+import { MessageCircle, X, Sparkles, ShoppingBag, Flame, ArrowRight, RefreshCw } from 'lucide-react';
 import { useCart } from '../context/CartContext';
+import { useLanguage } from '../context/LanguageContext';
 import { PRODUCTS } from '../data/products';
 
 const FloatingWidgets = () => {
@@ -11,8 +12,8 @@ const FloatingWidgets = () => {
   // WhatsApp Popup State
   const [waOpen, setWaOpen] = useState(false);
   const [chatMessages, setChatMessages] = useState([
-    { text: 'Namaste! 🙏 Welcome to ANU HOME FOODS.', sender: 'bot', time: 'Just now' },
-    { text: 'How can we help you select the perfect Andhra homemade pickle today?', sender: 'bot', time: 'Just now' }
+    { textKey: 'widgets.waGreeting1', sender: 'bot', time: 'Just now' },
+    { textKey: 'widgets.waGreeting2', sender: 'bot', time: 'Just now' }
   ]);
 
   // Taste Quiz Modal State
@@ -23,13 +24,14 @@ const FloatingWidgets = () => {
   const [recommendation, setRecommendation] = useState(null);
 
   const { addToCart } = useCart();
+  const { t, getLocalizedProduct } = useLanguage();
 
   // WhatsApp quick response handlers
-  const handleQuickQuestion = (qText, botReply) => {
+  const handleQuickQuestion = (qTextKey, botReplyKey) => {
     setChatMessages(prev => [
       ...prev,
-      { text: qText, sender: 'user', time: 'Just now' },
-      { text: botReply, sender: 'bot', time: 'Just now' }
+      { textKey: qTextKey, sender: 'user', time: 'Just now' },
+      { textKey: botReplyKey, sender: 'bot', time: 'Just now' }
     ]);
   };
 
@@ -80,7 +82,7 @@ const FloatingWidgets = () => {
               whiteSpace: 'nowrap',
               animation: 'fade-slide-left 0.2s ease'
             }}>
-              Taste Quiz Bot 🎯
+              {t('widgets.quizTooltip')}
             </div>
           )}
 
@@ -88,7 +90,7 @@ const FloatingWidgets = () => {
             onClick={() => { setQuizOpen(!quizOpen); setWaOpen(false); }}
             onMouseEnter={() => setQuizHover(true)}
             onMouseLeave={() => setQuizHover(false)}
-            title="Taste Quiz Bot - Find Your Pickle Match"
+            title={t('widgets.quizTitleAttr')}
             style={{
               width: '56px',
               height: '56px',
@@ -123,7 +125,7 @@ const FloatingWidgets = () => {
               whiteSpace: 'nowrap',
               animation: 'fade-slide-left 0.2s ease'
             }}>
-              WhatsApp Support 🟢
+              {t('widgets.waTooltip')}
             </div>
           )}
 
@@ -131,7 +133,7 @@ const FloatingWidgets = () => {
             onClick={() => { setWaOpen(!waOpen); setQuizOpen(false); }}
             onMouseEnter={() => setWaHover(true)}
             onMouseLeave={() => setWaHover(false)}
-            title="WhatsApp Live Support Bot"
+            title={t('widgets.waTitleAttr')}
             style={{
               width: '56px',
               height: '56px',
@@ -197,9 +199,9 @@ const FloatingWidgets = () => {
                 AHF
               </div>
               <div>
-                <h4 style={{ fontSize: '0.95rem', fontWeight: 700 }}>ANU FOODS Support</h4>
+                <h4 style={{ fontSize: '0.95rem', fontWeight: 700 }}>{t('widgets.waHeaderTitle')}</h4>
                 <span style={{ fontSize: '0.75rem', color: '#b9f6ca', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                  <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#00FF66', display: 'inline-block' }} /> Online | Instant Support
+                  <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#00FF66', display: 'inline-block' }} /> {t('widgets.waOnline')}
                 </span>
               </div>
             </div>
@@ -224,25 +226,25 @@ const FloatingWidgets = () => {
                   boxShadow: '0 2px 4px rgba(0,0,0,0.1)'
                 }}
               >
-                {msg.text}
+                {msg.textKey ? t(msg.textKey) : msg.text}
               </div>
             ))}
           </div>
 
           {/* Quick Prompts Chips */}
           <div style={{ padding: '10px 14px', background: '#f0f0f0', borderTop: '1px solid #ddd', display: 'flex', flexDirection: 'column', gap: '6px' }}>
-            <span style={{ fontSize: '0.75rem', color: '#666', fontWeight: 600 }}>Quick Questions:</span>
+            <span style={{ fontSize: '0.75rem', color: '#666', fontWeight: 600 }}>{t('widgets.quickQuestions')}</span>
             <button
-              onClick={() => handleQuickQuestion('Which pickle is most spicy?', 'Our Andhra Red Chilli (Pandu Mirchi) and Spicy Garlic Pickles are extra fiery!')}
+              onClick={() => handleQuickQuestion('widgets.q1Text', 'widgets.q1Reply')}
               style={{ textAlign: 'left', background: '#fff', border: '1px solid #ccc', padding: '6px 10px', borderRadius: '15px', fontSize: '0.8rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}
             >
-              <Flame size={14} color="var(--chili-red)" /> Which pickle is most spicy?
+              <Flame size={14} color="var(--chili-red)" /> {t('widgets.q1Text')}
             </button>
             <button
-              onClick={() => handleQuickQuestion('Do you have Non-Veg pickles?', 'Yes! We have Boneless Chicken Pickle (₹549) and Coastal Fish Pickle (₹599) freshly cooked to order!')}
+              onClick={() => handleQuickQuestion('widgets.q2Text', 'widgets.q2Reply')}
               style={{ textAlign: 'left', background: '#fff', border: '1px solid #ccc', padding: '6px 10px', borderRadius: '15px', fontSize: '0.8rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}
             >
-              <ShoppingBag size={14} color="var(--mustard-gold)" /> Do you sell Non-Veg pickles?
+              <ShoppingBag size={14} color="var(--mustard-gold)" /> {t('widgets.q2Text')}
             </button>
           </div>
 
@@ -265,7 +267,7 @@ const FloatingWidgets = () => {
                 fontSize: '0.9rem'
               }}
             >
-              <MessageCircle size={18} /> Chat Directly on WhatsApp
+              <MessageCircle size={18} /> {t('widgets.chatWhatsapp')}
             </a>
           </div>
         </div>
@@ -298,7 +300,7 @@ const FloatingWidgets = () => {
           }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
               <Sparkles size={20} color="var(--mustard-gold)" />
-              <h3 style={{ fontFamily: 'var(--font-heading)', fontSize: '1.15rem' }}>Pickle Taste Assistant</h3>
+              <h3 style={{ fontFamily: 'var(--font-heading)', fontSize: '1.15rem' }}>{t('widgets.quizHeader')}</h3>
             </div>
             <button onClick={() => setQuizOpen(false)} style={{ background: 'none', border: 'none', color: '#fff', cursor: 'pointer' }}>
               <X size={20} />
@@ -310,7 +312,7 @@ const FloatingWidgets = () => {
             {step === 1 && (
               <div>
                 <h4 style={{ color: 'var(--dark-brown)', marginBottom: '14px', fontSize: '1rem' }}>
-                  1. What pickle type do you prefer?
+                  {t('widgets.qStep1Title')}
                 </h4>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginBottom: '20px' }}>
                   <button
@@ -326,7 +328,7 @@ const FloatingWidgets = () => {
                       cursor: 'pointer'
                     }}
                   >
-                    Vegetarian Pickles (Mango, Gongura, Garlic)
+                    {t('widgets.qVegOption')}
                   </button>
 
                   <button
@@ -342,7 +344,7 @@ const FloatingWidgets = () => {
                       cursor: 'pointer'
                     }}
                   >
-                    Non-Vegetarian Pickles (Chicken, Fish)
+                    {t('widgets.qNonVegOption')}
                   </button>
                 </div>
 
@@ -351,7 +353,7 @@ const FloatingWidgets = () => {
                   style={{ width: '100%', padding: '10px', justifyContent: 'center' }}
                   onClick={() => setStep(2)}
                 >
-                  Next Question <ArrowRight size={16} />
+                  {t('widgets.nextQuestion')} <ArrowRight size={16} />
                 </button>
               </div>
             )}
@@ -359,7 +361,7 @@ const FloatingWidgets = () => {
             {step === 2 && (
               <div>
                 <h4 style={{ color: 'var(--dark-brown)', marginBottom: '14px', fontSize: '1rem' }}>
-                  2. Select your spice tolerance level:
+                  {t('widgets.qStep2Title')}
                 </h4>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginBottom: '20px' }}>
                   <button
@@ -371,10 +373,11 @@ const FloatingWidgets = () => {
                       border: spiceLevel === 'mild' ? '2px solid var(--mustard-gold)' : '1px solid var(--border-color)',
                       background: spiceLevel === 'mild' ? 'var(--cream)' : '#fff',
                       textAlign: 'left',
-                      fontWeight: 600
+                      fontWeight: 600,
+                      cursor: 'pointer'
                     }}
                   >
-                    Tangy & Balanced Mild
+                    {t('widgets.spiceMild')}
                   </button>
 
                   <button
@@ -386,10 +389,11 @@ const FloatingWidgets = () => {
                       border: spiceLevel === 'spicy' ? '2px solid var(--mustard-gold)' : '1px solid var(--border-color)',
                       background: spiceLevel === 'spicy' ? 'var(--cream)' : '#fff',
                       textAlign: 'left',
-                      fontWeight: 600
+                      fontWeight: 600,
+                      cursor: 'pointer'
                     }}
                   >
-                    Traditional Andhra Hot
+                    {t('widgets.spiceMedium')}
                   </button>
 
                   <button
@@ -401,68 +405,72 @@ const FloatingWidgets = () => {
                       border: spiceLevel === 'extra-spicy' ? '2px solid var(--mustard-gold)' : '1px solid var(--border-color)',
                       background: spiceLevel === 'extra-spicy' ? 'var(--cream)' : '#fff',
                       textAlign: 'left',
-                      fontWeight: 600
+                      fontWeight: 600,
+                      cursor: 'pointer'
                     }}
                   >
-                    Extra Fiery Pandu Mirchi Special
+                    {t('widgets.spiceExtra')}
                   </button>
                 </div>
 
                 <div style={{ display: 'flex', gap: '10px' }}>
-                  <button onClick={() => setStep(1)} style={{ padding: '10px', border: '1px solid #ccc', borderRadius: '6px', background: '#fff' }}>
-                    Back
+                  <button onClick={() => setStep(1)} style={{ padding: '10px', border: '1px solid #ccc', borderRadius: '6px', background: '#fff', cursor: 'pointer' }}>
+                    {t('widgets.backBtn')}
                   </button>
                   <button
                     className="btn-primary-gradient"
                     style={{ flex: 1, padding: '10px', justifyContent: 'center' }}
                     onClick={generateRecommendation}
                   >
-                    Find My Match ✨
+                    {t('widgets.findMatchBtn')}
                   </button>
                 </div>
               </div>
             )}
 
-            {step === 3 && recommendation && (
-              <div style={{ textAlign: 'center' }}>
-                <span style={{ fontSize: '0.8rem', background: 'var(--mustard-gold)', color: 'var(--dark-brown)', padding: '3px 12px', borderRadius: '20px', fontWeight: 800 }}>
-                  RECOMMENDED MATCH
-                </span>
+            {step === 3 && recommendation && (() => {
+              const localizedRec = getLocalizedProduct(recommendation);
+              return (
+                <div style={{ textAlign: 'center' }}>
+                  <span style={{ fontSize: '0.8rem', background: 'var(--mustard-gold)', color: 'var(--dark-brown)', padding: '3px 12px', borderRadius: '20px', fontWeight: 800 }}>
+                    {t('widgets.recommendedBadge')}
+                  </span>
 
-                <h3 style={{ fontFamily: 'var(--font-heading)', color: 'var(--dark-brown)', margin: '12px 0 6px 0', fontSize: '1.2rem' }}>
-                  {recommendation.name}
-                </h3>
+                  <h3 style={{ fontFamily: 'var(--font-heading)', color: 'var(--dark-brown)', margin: '12px 0 6px 0', fontSize: '1.2rem' }}>
+                    {localizedRec.name}
+                  </h3>
 
-                <p style={{ fontSize: '0.85rem', color: '#665a4e', marginBottom: '14px' }}>
-                  {recommendation.shortDescription}
-                </p>
+                  <p style={{ fontSize: '0.85rem', color: '#665a4e', marginBottom: '14px' }}>
+                    {localizedRec.shortDescription}
+                  </p>
 
-                <div style={{ fontSize: '1.3rem', fontWeight: 800, color: 'var(--chili-red)', marginBottom: '16px' }}>
-                  ₹{recommendation.price} <span style={{ fontSize: '0.85rem', color: '#888' }}>(500g Pack)</span>
+                  <div style={{ fontSize: '1.3rem', fontWeight: 800, color: 'var(--chili-red)', marginBottom: '16px' }}>
+                    ₹{localizedRec.price} <span style={{ fontSize: '0.85rem', color: '#888' }}>{t('widgets.packLabel')}</span>
+                  </div>
+
+                  <div style={{ display: 'flex', gap: '10px' }}>
+                    <button
+                      className="btn-primary-gradient"
+                      style={{ flex: 1, padding: '10px', fontSize: '0.88rem', justifyContent: 'center' }}
+                      onClick={() => {
+                        addToCart(recommendation, '500g', 1);
+                        setQuizOpen(false);
+                      }}
+                    >
+                      <ShoppingBag size={15} /> {t('common.addToCart')}
+                    </button>
+
+                    <button
+                      onClick={() => setStep(1)}
+                      style={{ background: 'var(--cream)', border: '1px solid var(--border-color)', padding: '10px', borderRadius: '6px', cursor: 'pointer' }}
+                      title={t('widgets.retakeTitle')}
+                    >
+                      <RefreshCw size={16} />
+                    </button>
+                  </div>
                 </div>
-
-                <div style={{ display: 'flex', gap: '10px' }}>
-                  <button
-                    className="btn-primary-gradient"
-                    style={{ flex: 1, padding: '10px', fontSize: '0.88rem', justifyContent: 'center' }}
-                    onClick={() => {
-                      addToCart(recommendation, '500g', 1);
-                      setQuizOpen(false);
-                    }}
-                  >
-                    <ShoppingBag size={15} /> Add to Cart
-                  </button>
-
-                  <button
-                    onClick={() => setStep(1)}
-                    style={{ background: 'var(--cream)', border: '1px solid var(--border-color)', padding: '10px', borderRadius: '6px' }}
-                    title="Retake Quiz"
-                  >
-                    <RefreshCw size={16} />
-                  </button>
-                </div>
-              </div>
-            )}
+              );
+            })()}
           </div>
         </div>
       )}

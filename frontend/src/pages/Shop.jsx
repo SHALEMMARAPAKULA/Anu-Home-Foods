@@ -6,6 +6,7 @@ import ProductGrid from '../components/ProductGrid';
 import Loading from '../components/Loading';
 import api from '../services/api';
 import { useWishlist } from '../context/WishlistContext';
+import { useLanguage } from '../context/LanguageContext';
 
 const Shop = () => {
   const location = useLocation();
@@ -22,10 +23,11 @@ const Shop = () => {
   const [sortBy, setSortBy] = useState('featured');
 
   const { wishlist } = useWishlist();
+  const { t, language, getLocalizedCategory } = useLanguage();
 
   useEffect(() => {
-    document.title = 'Shop Homemade Pickles | ANU HOME FOODS';
-  }, []);
+    document.title = t('shop.pageTitle');
+  }, [language, t]);
 
   useEffect(() => {
     setSelectedCategory(urlCategory);
@@ -75,15 +77,19 @@ const Shop = () => {
 
   const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
 
+  const activeCategoryLabel = selectedCategory === 'all'
+    ? t('shop.allLabel')
+    : getLocalizedCategory({ id: selectedCategory, name: selectedCategory }).name;
+
   return (
     <div style={{ padding: '30px 0 80px 0', background: 'var(--cream)' }}>
       <div className="container">
         {/* Breadcrumb Navigation */}
         <div className="breadcrumb">
-          <Link to="/">Home</Link>
+          <Link to="/">{t('nav.home')}</Link>
           <span>/</span>
           <span style={{ color: 'var(--dark-brown)', fontWeight: 600 }}>
-            {urlWishlist ? 'My Favorite Wishlist Pickles' : 'Shop Pickles'}
+            {urlWishlist ? t('shop.breadcrumbWishlist') : t('shop.breadcrumbShop')}
           </span>
         </div>
 
@@ -91,10 +97,10 @@ const Shop = () => {
         <div style={{ marginBottom: '25px', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', flexWrap: 'wrap', gap: '16px' }}>
           <div>
             <h1 className="shop-page-title" style={{ fontFamily: 'var(--font-heading)', color: 'var(--dark-brown)', fontWeight: 800 }}>
-              {urlWishlist ? 'Your Wishlist Pickles' : 'Shop Homemade Pickles'}
+              {urlWishlist ? t('shop.titleWishlist') : t('shop.titleShop')}
             </h1>
             <p style={{ color: '#776a5c', marginTop: '4px', fontSize: '0.92rem' }}>
-              Showing {products.length} authentic homemade pickle varieties
+              {t('shop.showingPrefix')} {products.length} {t('shop.showingSuffix')}
             </p>
           </div>
 
@@ -107,7 +113,7 @@ const Shop = () => {
             className="mobile-filter-btn"
             onClick={() => setMobileFilterOpen(!mobileFilterOpen)}
           >
-            ⚙️ Filters & Sorting ({selectedCategory !== 'all' ? selectedCategory : 'All'})
+            {t('shop.mobileFilterBtn')} ({activeCategoryLabel})
           </button>
         </div>
 

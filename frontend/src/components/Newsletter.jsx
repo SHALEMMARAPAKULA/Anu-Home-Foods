@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
 import { Mail, CheckCircle } from 'lucide-react';
+import { useLanguage } from '../context/LanguageContext';
 
 const Newsletter = () => {
   const [email, setEmail] = useState('');
   const [subscribed, setSubscribed] = useState(false);
+  const { t } = useLanguage();
 
   const handleSubmit = (e) => {
     e.preventDefault();
@@ -26,10 +28,10 @@ const Newsletter = () => {
     }}>
       <div style={{ maxWidth: '600px', margin: '0 auto' }}>
         <h2 style={{ fontFamily: 'var(--font-heading)', fontSize: '2.2rem', marginBottom: '10px' }}>
-          Stay Connected With ANU HOME FOODS
+          {t('newsletter.title')}
         </h2>
         <p style={{ color: '#f7ebd4', fontSize: '1.05rem', marginBottom: '25px' }}>
-          Subscribe to get updates about fresh pickle batch releases, secret family recipes, and exclusive discount offers!
+          {t('newsletter.subtitle')}
         </p>
 
         {!subscribed ? (
@@ -38,7 +40,7 @@ const Newsletter = () => {
               <Mail size={18} color="#777" style={{ position: 'absolute', left: '14px', top: '50%', transform: 'translateY(-50%)' }} />
               <input
                 type="email"
-                placeholder="Enter your email address..."
+                placeholder={t('newsletter.placeholder')}
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 required
@@ -62,12 +64,12 @@ const Newsletter = () => {
                 fontSize: '0.95rem'
               }}
             >
-              Subscribe
+              {t('newsletter.subscribeBtn')}
             </button>
           </form>
         ) : (
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', background: 'rgba(255, 255, 255, 0.2)', padding: '10px 24px', borderRadius: 'var(--border-radius-pill)', color: '#fff', fontWeight: 700 }}>
-            <CheckCircle size={20} color="#00D154" /> Thank you for subscribing to ANU HOME FOODS!
+            <CheckCircle size={20} color="#00D154" /> {t('newsletter.thankYou')}
           </div>
         )}
       </div>

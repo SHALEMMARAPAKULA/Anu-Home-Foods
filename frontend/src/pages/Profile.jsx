@@ -3,11 +3,13 @@ import { Link, useNavigate } from 'react-router-dom';
 import { User, Mail, Phone, Calendar, Clock, ShieldCheck, ShoppingBag, LogOut, CheckCircle, AlertCircle } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
+import { useLanguage } from '../context/LanguageContext';
 import '../styles/auth.css';
 
 const Profile = () => {
   const { user, logout, updateProfile } = useAuth();
   const { clearCart } = useCart();
+  const { t, language } = useLanguage();
   const navigate = useNavigate();
 
   const [formData, setFormData] = useState({
@@ -35,9 +37,9 @@ const Profile = () => {
     setIsUpdating(false);
 
     if (res.success) {
-      setMessage('Profile updated successfully!');
+      setMessage(t('profile.updateSuccess'));
     } else {
-      setError(res.message || 'Failed to update profile.');
+      setError(res.message || t('profile.updateError'));
     }
   };
 
@@ -48,9 +50,9 @@ const Profile = () => {
   };
 
   const formatDate = (dateStr) => {
-    if (!dateStr) return 'Not available';
+    if (!dateStr) return t('common.notAvailable');
     try {
-      return new Date(dateStr).toLocaleString('en-IN', {
+      return new Date(dateStr).toLocaleString(language === 'TE' ? 'te-IN' : 'en-IN', {
         dateStyle: 'medium',
         timeStyle: 'short'
       });
@@ -111,7 +113,7 @@ const Profile = () => {
               gap: '6px'
             }}>
               <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: 'var(--pickle-green)' }} />
-              Account Active
+              {t('profile.accountActive')}
             </span>
 
             <span style={{
@@ -143,7 +145,7 @@ const Profile = () => {
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
             <Clock size={18} color="var(--mustard-gold)" />
             <div>
-              <span style={{ fontSize: '0.78rem', color: '#888', display: 'block' }}>Last Login</span>
+              <span style={{ fontSize: '0.78rem', color: '#888', display: 'block' }}>{t('profile.lastLogin')}</span>
               <strong style={{ fontSize: '0.88rem', color: 'var(--dark-brown)' }}>{formatDate(user.last_login_at)}</strong>
             </div>
           </div>
@@ -151,7 +153,7 @@ const Profile = () => {
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
             <Calendar size={18} color="var(--mustard-gold)" />
             <div>
-              <span style={{ fontSize: '0.78rem', color: '#888', display: 'block' }}>Member Since</span>
+              <span style={{ fontSize: '0.78rem', color: '#888', display: 'block' }}>{t('profile.memberSince')}</span>
               <strong style={{ fontSize: '0.88rem', color: 'var(--dark-brown)' }}>{formatDate(user.created_at)}</strong>
             </div>
           </div>
@@ -159,8 +161,8 @@ const Profile = () => {
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
             <Phone size={18} color="var(--mustard-gold)" />
             <div>
-              <span style={{ fontSize: '0.78rem', color: '#888', display: 'block' }}>Phone Contact</span>
-              <strong style={{ fontSize: '0.88rem', color: 'var(--dark-brown)' }}>{user.phone || 'Not provided'}</strong>
+              <span style={{ fontSize: '0.78rem', color: '#888', display: 'block' }}>{t('profile.phoneContact')}</span>
+              <strong style={{ fontSize: '0.88rem', color: 'var(--dark-brown)' }}>{user.phone || t('common.notProvided')}</strong>
             </div>
           </div>
         </div>
@@ -175,7 +177,7 @@ const Profile = () => {
         border: '1px solid rgba(0,0,0,0.06)'
       }}>
         <h2 style={{ fontFamily: 'var(--font-heading)', fontSize: '1.4rem', color: 'var(--dark-brown)', marginBottom: '20px', display: 'flex', alignItems: 'center', gap: '10px' }}>
-          <User color="var(--chili-red)" size={22} /> Account Details & Preferences
+          <User color="var(--chili-red)" size={22} /> {t('profile.sectionTitle')}
         </h2>
 
         {message && (
@@ -193,7 +195,7 @@ const Profile = () => {
         <form onSubmit={handleSaveProfile}>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '20px' }}>
             <div className="form-group" style={{ textAlign: 'left' }}>
-              <label className="form-label">Full Name</label>
+              <label className="form-label">{t('profile.fullName')}</label>
               <div style={{ position: 'relative' }}>
                 <User size={18} color="#888" style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' }} />
                 <input
@@ -209,7 +211,7 @@ const Profile = () => {
             </div>
 
             <div className="form-group" style={{ textAlign: 'left' }}>
-              <label className="form-label">Phone Number</label>
+              <label className="form-label">{t('profile.phoneNumber')}</label>
               <div style={{ position: 'relative' }}>
                 <Phone size={18} color="#888" style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' }} />
                 <input
@@ -226,7 +228,7 @@ const Profile = () => {
           </div>
 
           <div className="form-group" style={{ textAlign: 'left' }}>
-            <label className="form-label">Email Address (Read-only)</label>
+            <label className="form-label">{t('profile.emailReadOnly')}</label>
             <div style={{ position: 'relative' }}>
               <Mail size={18} color="#888" style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' }} />
               <input
@@ -247,7 +249,7 @@ const Profile = () => {
               className="btn-primary-gradient"
               style={{ padding: '12px 28px' }}
             >
-              {isUpdating ? 'Saving...' : 'Save Profile Changes'}
+              {isUpdating ? t('profile.saving') : t('profile.saveChanges')}
             </button>
 
             <button
@@ -266,7 +268,7 @@ const Profile = () => {
                 gap: '8px'
               }}
             >
-              <LogOut size={16} /> Logout
+              <LogOut size={16} /> {t('profile.logout')}
             </button>
           </div>
         </form>
@@ -286,7 +288,7 @@ const Profile = () => {
           color: 'var(--dark-brown)',
           fontWeight: 700
         }}>
-          <ShoppingBag color="var(--chili-red)" size={22} /> Shop Fresh Pickles →
+          <ShoppingBag color="var(--chili-red)" size={22} /> {t('profile.quickShop')}
         </Link>
 
         <Link to="/cart" style={{
@@ -301,7 +303,7 @@ const Profile = () => {
           color: 'var(--dark-brown)',
           fontWeight: 700
         }}>
-          <ShoppingBag color="var(--mustard-gold)" size={22} /> View Shopping Cart →
+          <ShoppingBag color="var(--mustard-gold)" size={22} /> {t('profile.quickCart')}
         </Link>
 
         <Link to="/checkout" style={{
@@ -316,7 +318,7 @@ const Profile = () => {
           color: 'var(--dark-brown)',
           fontWeight: 700
         }}>
-          <ShieldCheck color="var(--pickle-green)" size={22} /> Proceed to Checkout →
+          <ShieldCheck color="var(--pickle-green)" size={22} /> {t('profile.quickCheckout')}
         </Link>
       </div>
     </div>

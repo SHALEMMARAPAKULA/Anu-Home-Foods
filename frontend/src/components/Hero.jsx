@@ -1,37 +1,40 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
 import { ShoppingBag, ArrowRight } from 'lucide-react';
+import { useLanguage } from '../context/LanguageContext';
 import '../styles/hero.css';
 
 const Hero = () => {
+  const { t } = useLanguage();
+
   return (
     <section className="hero-section">
       <div className="hero-bg-glow" />
-      
+
       <div className="container">
         <div className="hero-grid">
           {/* Left Content Column */}
           <div>
             <div className="hero-badge">
-              <span className="hero-badge-dot"></span> AUTHENTIC HOMEMADE PICKLES
+              <span className="hero-badge-dot"></span> {t('hero.badge')}
             </div>
 
             <h1 className="hero-heading">
-              <span className="hero-heading-white">Traditional Taste,</span>
-              <span className="hero-heading-gold">Homemade With Love</span>
+              <span className="hero-heading-white">{t('hero.headingWhite')}</span>
+              <span className="hero-heading-gold">{t('hero.headingGold')}</span>
             </h1>
 
             <p className="hero-subtitle">
-              Discover authentic homemade pickles crafted with bold spices, fresh ingredients and timeless recipes.
+              {t('hero.subtitle')}
             </p>
 
             <div className="hero-actions">
               <Link to="/shop" className="btn-primary-gradient">
-                <ShoppingBag size={18} /> Shop Pickles
+                <ShoppingBag size={18} /> {t('hero.shopCta')}
               </Link>
 
               <Link to="/about" className="btn-secondary-outline">
-                Explore Our Story <ArrowRight size={16} />
+                {t('hero.storyCta')} <ArrowRight size={16} />
               </Link>
             </div>
           </div>

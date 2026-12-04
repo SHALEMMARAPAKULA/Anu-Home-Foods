@@ -2,17 +2,20 @@ import React from 'react';
 import { Trash2 } from 'lucide-react';
 import QuantitySelector from './QuantitySelector';
 import { useCart } from '../context/CartContext';
+import { useLanguage } from '../context/LanguageContext';
 
 const CartItem = ({ item }) => {
   const { updateQuantity, removeFromCart } = useCart();
+  const { t, getLocalizedProduct } = useLanguage();
+  const localizedItem = getLocalizedProduct(item);
 
   return (
     <tr>
       <td>
         <div className="cart-item-info">
           <img
-            src={item.image}
-            alt={item.name}
+            src={localizedItem.image}
+            alt={localizedItem.name}
             className="cart-item-img"
             onError={(e) => {
               e.target.onerror = null;
@@ -20,8 +23,8 @@ const CartItem = ({ item }) => {
             }}
           />
           <div>
-            <h4 className="cart-item-title">{item.name}</h4>
-            <span className="cart-item-weight">Pack Size: {item.selectedWeight}</span>
+            <h4 className="cart-item-title">{localizedItem.name}</h4>
+            <span className="cart-item-weight">{t('common.packSize')} {item.selectedWeight}</span>
           </div>
         </div>
       </td>
@@ -40,7 +43,7 @@ const CartItem = ({ item }) => {
         <button
           className="btn-remove-cart"
           onClick={() => removeFromCart(item.id, item.selectedWeight)}
-          title="Remove from cart"
+          title={t('common.removeFromCart')}
         >
           <Trash2 size={18} />
         </button>
