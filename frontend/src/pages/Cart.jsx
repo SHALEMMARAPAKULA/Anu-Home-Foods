@@ -1,14 +1,27 @@
 import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { ShoppingBag, ArrowRight, Tag } from 'lucide-react';
+import { ShoppingBag, ArrowRight, Tag, AlertCircle, Trash2 } from 'lucide-react';
 import { useCart } from '../context/CartContext';
 import { useLanguage } from '../context/LanguageContext';
 import CartItem from '../components/CartItem';
 import EmptyState from '../components/EmptyState';
+import Loading from '../components/Loading';
 import '../styles/cart.css';
 
 const Cart = () => {
-  const { cartItems, subtotal, discountAmount, shippingFee, grandTotal, applyCoupon, coupon } = useCart();
+  const {
+    cartItems,
+    cartLoading,
+    cartError,
+    clearCartError,
+    clearCart,
+    subtotal,
+    discountAmount,
+    shippingFee,
+    grandTotal,
+    applyCoupon,
+    coupon
+  } = useCart();
   const { t } = useLanguage();
   const [couponInput, setCouponInput] = useState('');
   const [couponMessage, setCouponMessage] = useState(null);
@@ -20,9 +33,25 @@ const Cart = () => {
     setCouponMessage(res);
   };
 
+  if (cartLoading && (!cartItems || cartItems.length === 0)) {
+    return (
+      <div className="container" style={{ padding: '60px 0' }}>
+        <Loading />
+      </div>
+    );
+  }
+
   if (!cartItems || cartItems.length === 0) {
     return (
       <div className="container" style={{ padding: '60px 0' }}>
+        {cartError && (
+          <div role="alert" style={{ background: '#fde8e8', color: '#9b1c1c', border: '1px solid #f8b4b4', padding: '12px 16px', borderRadius: '8px', marginBottom: '20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <AlertCircle size={18} /> {cartError}
+            </span>
+            <button onClick={clearCartError} style={{ background: 'none', border: 'none', color: '#9b1c1c', fontWeight: 700, cursor: 'pointer' }}>×</button>
+          </div>
+        )}
         <EmptyState
           title={t('cart.emptyTitle')}
           message={t('cart.emptyMessage')}
@@ -43,9 +72,28 @@ const Cart = () => {
           <span style={{ color: 'var(--dark-brown)', fontWeight: 600 }}>{t('cart.breadcrumb')}</span>
         </div>
 
-        <h1 style={{ fontFamily: 'var(--font-heading)', fontSize: '2.5rem', color: 'var(--dark-brown)', marginBottom: '30px', fontWeight: 800 }}>
-          {t('cart.heading')}
-        </h1>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '30px' }}>
+          <h1 style={{ fontFamily: 'var(--font-heading)', fontSize: '2.5rem', color: 'var(--dark-brown)', fontWeight: 800, margin: 0 }}>
+            {t('cart.heading')}
+          </h1>
+          <button
+            type="button"
+            onClick={clearCart}
+            disabled={cartLoading}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', background: 'transparent', border: '1px solid #d4c5b5', color: '#776a5c', padding: '8px 14px', borderRadius: '8px', fontSize: '0.88rem', fontWeight: 600, cursor: 'pointer' }}
+          >
+            <Trash2 size={15} /> {t('cart.clearCartBtn')}
+          </button>
+        </div>
+
+        {cartError && (
+          <div role="alert" style={{ background: '#fde8e8', color: '#9b1c1c', border: '1px solid #f8b4b4', padding: '12px 16px', borderRadius: '8px', marginBottom: '20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <AlertCircle size={18} /> {cartError}
+            </span>
+            <button onClick={clearCartError} style={{ background: 'none', border: 'none', color: '#9b1c1c', fontWeight: 700, cursor: 'pointer' }}>×</button>
+          </div>
+        )}
 
         <div className="cart-layout">
           {/* Cart Table */}

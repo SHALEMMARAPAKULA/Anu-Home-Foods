@@ -80,6 +80,8 @@ export const TRANSLATIONS = {
       nonVegFull: '🍗 NON-VEGETARIAN',
       bestseller: 'BESTSELLER',
       addToCart: 'Add to Cart',
+      addingToCart: 'Adding...',
+      added: 'Added!',
       viewDetails: 'View Details',
       addToWishlist: 'Add to Wishlist',
       removeFromWishlist: 'Remove from Wishlist',
@@ -163,7 +165,8 @@ export const TRANSLATIONS = {
       continueShopping: '← Continue Shopping Pickles',
       couponApplied10: 'Coupon applied! 10% discount added.',
       couponAppliedFreeShip: 'Free shipping coupon applied!',
-      couponInvalid: 'Invalid coupon code. Try ANU10!'
+      couponInvalid: 'Invalid coupon code. Try ANU10!',
+      clearCartBtn: 'Empty Cart'
     },
     checkout: {
       successTitle: 'Order Placed Successfully! 🎉',
@@ -202,7 +205,8 @@ export const TRANSLATIONS = {
       shippingFee: 'Shipping Fee:',
       grandTotal: 'Grand Total:',
       placingOrder: 'Placing Order...',
-      confirmOrder: 'Confirm & Place Order 🛒'
+      confirmOrder: 'Confirm & Place Order 🛒',
+      orderError: 'Failed to place order. Please check item availability.'
     },
     auth: {
       loginTitle: 'Welcome Back',
@@ -441,6 +445,8 @@ export const TRANSLATIONS = {
       nonVegFull: '🍗 మాంసాహార ఊరగాయ',
       bestseller: 'బెస్ట్ సెల్లర్',
       addToCart: 'కార్ట్‌లో వేయండి',
+      addingToCart: 'జోడిస్తోంది...',
+      added: 'జోడించబడింది!',
       viewDetails: 'వివరాలు చూడండి',
       addToWishlist: 'ఇష్టమైన వాటిలో చేర్చండి',
       removeFromWishlist: 'ఇష్టమైన వాటి నుండి తీసివేయండి',
@@ -524,7 +530,8 @@ export const TRANSLATIONS = {
       continueShopping: '← షాపింగ్ కొనసాగించండి',
       couponApplied10: 'కూపన్ వర్తించబడింది! 10% తగ్గింపు జోడించబడింది.',
       couponAppliedFreeShip: 'ఉచిత షిప్పింగ్ కూపన్ వర్తించబడింది!',
-      couponInvalid: 'చెల్లని కూపన్ కోడ్. ANU10 ప్రయత్నించండి!'
+      couponInvalid: 'చెల్లని కూపన్ కోడ్. ANU10 ప్రయత్నించండి!',
+      clearCartBtn: 'కార్ట్ ఖాళీ చేయండి'
     },
     checkout: {
       successTitle: 'ఆర్డర్ విజయవంతంగా పూర్తయింది! 🎉',
@@ -563,7 +570,8 @@ export const TRANSLATIONS = {
       shippingFee: 'డెలివరీ ఛార్జీ:',
       grandTotal: 'మొత్తం చెల్లింపు:',
       placingOrder: 'ఆర్డర్ నమోదు అవుతోంది...',
-      confirmOrder: 'ఆర్డర్ నిర్ధారించండి 🛒'
+      confirmOrder: 'ఆర్డర్ నిర్ధారించండి 🛒',
+      orderError: 'ఆర్డర్ నమోదు చేయడంలో విఫలమైంది. దయచేసి స్టాక్ అందుబాటును సరిచూడండి.'
     },
     auth: {
       loginTitle: 'తిరిగి స్వాగతం',

@@ -55,7 +55,6 @@ const Profile = () => {
   };
 
   const handleLogout = async () => {
-    clearCart();
     await logout();
     navigate('/login');
   };

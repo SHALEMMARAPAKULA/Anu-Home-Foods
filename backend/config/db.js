@@ -262,6 +262,54 @@ let dbInitPromise = null;
 let lastAttemptAt = 0;
 let lastLoggedReason = null;
 let cartSchemaChecked = false;
+let catalogSyncedToDb = false;
+
+const syncCatalogToDb = async (conn) => {
+  if (catalogSyncedToDb) return;
+  catalogSyncedToDb = true;
+  try {
+    for (const p of PRODUCTS_DB) {
+      await conn.execute(
+        `INSERT IGNORE INTO products
+          (id, name, category, base_price, old_price, rating, reviews_count, is_veg, is_bestseller, is_active, discount, image_url, short_description, description, ingredients, storage_info, shipping_info)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, TRUE, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          p.id,
+          p.name,
+          p.category,
+          p.price,
+          p.oldPrice || null,
+          p.rating || 5.0,
+          p.reviewsCount || 0,
+          p.isVeg ? 1 : 0,
+          p.isBestSeller ? 1 : 0,
+          p.discount || null,
+          p.image,
+          p.shortDescription || null,
+          p.description || null,
+          p.ingredients || null,
+          p.storageInstructions || null,
+          p.shippingInfo || null
+        ]
+      );
+
+      const weights = Array.isArray(p.weights) && p.weights.length > 0 ? p.weights : ['250g', '500g', '1kg'];
+      for (const w of weights) {
+        const variantPrice = Number(p.weightPrices?.[w] ?? p.price);
+        const variantStock = Number(p.variantStock?.[w] ?? p.stock ?? 50);
+        const sku = `AHF-${p.id.toUpperCase()}-${String(w).toUpperCase()}`;
+        await conn.execute(
+          `INSERT IGNORE INTO product_variants (product_id, variant_name, price, stock_quantity, sku, is_active)
+           VALUES (?, ?, ?, ?, ?, TRUE)`,
+          [p.id, w, variantPrice, variantStock, sku]
+        );
+      }
+    }
+  } catch (err) {
+    catalogSyncedToDb = false;
+    console.warn('MySQL catalog sync warning:', err.message);
+  }
+};
 
 const isRemoteDbConfigured = () => Boolean(
   process.env.DATABASE_URL ||
@@ -320,6 +368,7 @@ const initDbPool = async () => {
         // column may already exist
       }
     }
+    await syncCatalogToDb(conn);
     conn.release();
   } catch (err) {
     dbPool = null;
@@ -505,130 +554,711 @@ export const getAllUsersFromDb = async () => {
 export const getAllProductsFromDb = async () => {
   if (await ensureDb()) {
     try {
-      const [products] = await dbPool.execute(`SELECT * FROM products WHERE is_active = TRUE`);
-      for (const p of products) {
-        const [variants] = await dbPool.execute(`SELECT * FROM product_variants WHERE product_id = ? AND is_active = TRUE`, [p.id]);
-        p.variants = variants;
+      const [dbProducts] = await dbPool.execute(`SELECT * FROM products WHERE is_active = TRUE`);
+      const [dbVariants] = await dbPool.execute(
+        `SELECT id, product_id, variant_name, price, stock_quantity, is_active FROM product_variants WHERE is_active = TRUE ORDER BY id ASC`
+      );
+
+      const variantsByProduct = new Map();
+      for (const v of dbVariants) {
+        const list = variantsByProduct.get(v.product_id) || [];
+        list.push({
+          id: Number(v.id),
+          product_id: v.product_id,
+          variant_name: v.variant_name,
+          price: Number(v.price),
+          stock_quantity: Number(v.stock_quantity ?? 0),
+          is_active: Boolean(Number(v.is_active))
+        });
+        variantsByProduct.set(v.product_id, list);
       }
-      return products;
+
+      const dbProductMap = new Map(dbProducts.map(p => [p.id, p]));
+      const merged = [];
+
+      for (const base of PRODUCTS_DB) {
+        const dbRow = dbProductMap.get(base.id);
+        if (!dbRow) continue;
+        const variants = variantsByProduct.get(base.id) || [];
+        const weightPrices = { ...(base.weightPrices || {}) };
+        for (const v of variants) {
+          weightPrices[v.variant_name] = v.price;
+        }
+        const default500 = variants.find(v => String(v.variant_name).toLowerCase() === '500g');
+        merged.push({
+          ...base,
+          name: dbRow.name || base.name,
+          price: default500 ? default500.price : Number(dbRow.base_price ?? base.price),
+          oldPrice: dbRow.old_price !== null && dbRow.old_price !== undefined ? Number(dbRow.old_price) : base.oldPrice,
+          weights: variants.length > 0 ? variants.map(v => v.variant_name) : base.weights,
+          weightPrices,
+          stock: default500 ? default500.stock_quantity : base.stock,
+          variants
+        });
+      }
+
+      if (merged.length > 0) {
+        return merged;
+      }
     } catch (err) {
       console.warn('MySQL getAllProducts error:', err.message);
     }
   }
-  return PRODUCTS_DB;
+
+  return PRODUCTS_DB
+    .filter(p => p.is_active !== false)
+    .map(p => ({
+      ...p,
+      variants: getInMemoryVariantsForProduct(p)
+    }));
+};
+
+export const getProductByIdFromDb = async (id) => {
+  const products = await getAllProductsFromDb();
+  return products.find(p => p.id === id) || null;
 };
 
 // =======================================================
-// 3. Persistent Carts Repository
+// 3. Persistent Carts Repository & Server-Side Validation
 // =======================================================
-const formatCartItems = (rawItems) => {
-  if (!Array.isArray(rawItems)) return [];
-  return rawItems.map(item => ({
-    id: item.product_id || item.id,
-    name: item.product_name || item.name || 'Pickle Item',
-    selectedWeight: item.selected_weight || item.selectedWeight || '500g',
-    unitPrice: Number(item.unit_price || item.unitPrice || item.price || 0),
-    quantity: Number(item.quantity || 1),
-    image: item.image_url || item.image || '/images/mango_pickle.png',
-    category: item.category || 'veg'
+export class CartValidationError extends Error {
+  constructor(message, status = 400, code = 'CART_VALIDATION_ERROR', extra = {}) {
+    super(message);
+    this.name = 'CartValidationError';
+    this.status = status;
+    this.code = code;
+    Object.assign(this, extra);
+  }
+}
+
+let nextInMemoryCartItemId = 1;
+
+export const getInMemoryVariantsForProduct = (product) => {
+  if (!product) return [];
+  const productIndex = Math.max(0, PRODUCTS_DB.findIndex(p => p.id === product.id));
+  const weights = Array.isArray(product.weights) && product.weights.length > 0
+    ? product.weights
+    : ['250g', '500g', '1kg'];
+
+  return weights.map((weight, weightIndex) => ({
+    id: (productIndex + 1) * 100 + (weightIndex + 1),
+    product_id: product.id,
+    variant_name: weight,
+    price: Number(product.weightPrices?.[weight] ?? product.price ?? 0),
+    stock_quantity: Number(product.variantStock?.[weight] ?? product.stock ?? 0),
+    is_active: product.disabledVariants?.includes(weight) ? false : (product.is_active !== false)
   }));
+};
+
+const parseStrictQuantity = (rawQuantity) => {
+  const num = typeof rawQuantity === 'string' && rawQuantity.trim() !== ''
+    ? Number(rawQuantity)
+    : rawQuantity;
+  if (typeof num !== 'number' || !Number.isFinite(num) || !Number.isInteger(num) || num < 1) {
+    throw new CartValidationError('Quantity must be a positive integer.', 400, 'INVALID_QUANTITY');
+  }
+  if (num > 99) {
+    throw new CartValidationError('Maximum quantity per item is 99.', 400, 'MAX_QUANTITY_EXCEEDED');
+  }
+  return num;
+};
+
+export const resolveProductAndVariant = async ({ productId, variantId = null, selectedWeight = null }) => {
+  const normalizedProductId = typeof productId === 'string' ? productId.trim() : '';
+  if (!normalizedProductId) {
+    throw new CartValidationError('Product ID is required.', 400, 'INVALID_PRODUCT_ID');
+  }
+
+  const hasVariantId = variantId !== undefined && variantId !== null && variantId !== '';
+  const numericVariantId = hasVariantId ? Number(variantId) : null;
+  if (hasVariantId && (!Number.isInteger(numericVariantId) || numericVariantId <= 0)) {
+    throw new CartValidationError('Invalid variant ID.', 400, 'INVALID_VARIANT_ID');
+  }
+
+  const normalizedWeight = typeof selectedWeight === 'string' && selectedWeight.trim()
+    ? selectedWeight.trim()
+    : null;
+
+  if (await ensureDb()) {
+    try {
+      const [products] = await dbPool.execute(`SELECT * FROM products WHERE id = ?`, [normalizedProductId]);
+      const product = products[0];
+      if (!product) {
+        throw new CartValidationError('Product not found.', 404, 'PRODUCT_NOT_FOUND');
+      }
+      if (!Boolean(Number(product.is_active))) {
+        throw new CartValidationError('This product is currently unavailable.', 400, 'PRODUCT_INACTIVE');
+      }
+
+      let variant = null;
+      if (numericVariantId !== null) {
+        const [variants] = await dbPool.execute(`SELECT * FROM product_variants WHERE id = ?`, [numericVariantId]);
+        variant = variants[0];
+        if (!variant) {
+          throw new CartValidationError('Product variant not found.', 404, 'VARIANT_NOT_FOUND');
+        }
+        if (variant.product_id !== product.id) {
+          throw new CartValidationError('Selected variant does not belong to this product.', 400, 'VARIANT_MISMATCH');
+        }
+      } else {
+        const [productVariants] = await dbPool.execute(
+          `SELECT * FROM product_variants WHERE product_id = ? ORDER BY id ASC`,
+          [product.id]
+        );
+        if (productVariants.length === 0) {
+          throw new CartValidationError('No variants found for this product.', 404, 'VARIANT_NOT_FOUND');
+        }
+        const targetWeight = normalizedWeight || '500g';
+        variant = productVariants.find(
+          v => String(v.variant_name).toLowerCase() === targetWeight.toLowerCase()
+        );
+        if (!variant && normalizedWeight) {
+          throw new CartValidationError(
+            `Weight variant "${normalizedWeight}" does not exist for this product.`,
+            400,
+            'VARIANT_NOT_FOUND'
+          );
+        }
+        if (!variant) {
+          variant = productVariants[0];
+        }
+      }
+
+      if (!Boolean(Number(variant.is_active))) {
+        throw new CartValidationError('Selected weight variant is currently unavailable.', 400, 'VARIANT_INACTIVE');
+      }
+
+      const unitPrice = Number(variant.price);
+      const stockQuantity = Number(variant.stock_quantity ?? 0);
+      if (!Number.isFinite(unitPrice) || unitPrice <= 0) {
+        throw new CartValidationError('Product price configuration is invalid.', 500, 'INVALID_PRICE');
+      }
+
+      return {
+        product: {
+          id: product.id,
+          name: product.name,
+          image: product.image_url,
+          category: product.category
+        },
+        variant: {
+          id: Number(variant.id),
+          product_id: variant.product_id,
+          variant_name: variant.variant_name,
+          price: unitPrice,
+          stock_quantity: stockQuantity
+        },
+        unitPrice,
+        stockQuantity,
+        selectedWeight: variant.variant_name
+      };
+    } catch (err) {
+      if (err instanceof CartValidationError) throw err;
+      console.warn('MySQL resolveProductAndVariant error:', err.message);
+    }
+  }
+
+  // In-memory catalog resolution
+  const product = PRODUCTS_DB.find(p => p.id === normalizedProductId);
+  if (!product) {
+    throw new CartValidationError('Product not found.', 404, 'PRODUCT_NOT_FOUND');
+  }
+  if (product.is_active === false || product.isActive === false) {
+    throw new CartValidationError('This product is currently unavailable.', 400, 'PRODUCT_INACTIVE');
+  }
+
+  let variant = null;
+  if (numericVariantId !== null) {
+    for (const p of PRODUCTS_DB) {
+      const match = getInMemoryVariantsForProduct(p).find(v => v.id === numericVariantId);
+      if (match) {
+        variant = match;
+        break;
+      }
+    }
+    if (!variant) {
+      throw new CartValidationError('Product variant not found.', 404, 'VARIANT_NOT_FOUND');
+    }
+    if (variant.product_id !== product.id) {
+      throw new CartValidationError('Selected variant does not belong to this product.', 400, 'VARIANT_MISMATCH');
+    }
+  } else {
+    const variants = getInMemoryVariantsForProduct(product);
+    const targetWeight = normalizedWeight || '500g';
+    variant = variants.find(v => String(v.variant_name).toLowerCase() === targetWeight.toLowerCase());
+    if (!variant && normalizedWeight) {
+      throw new CartValidationError(
+        `Weight variant "${normalizedWeight}" does not exist for this product.`,
+        400,
+        'VARIANT_NOT_FOUND'
+      );
+    }
+    if (!variant) {
+      variant = variants[0];
+    }
+  }
+
+  if (!variant.is_active) {
+    throw new CartValidationError('Selected weight variant is currently unavailable.', 400, 'VARIANT_INACTIVE');
+  }
+
+  const unitPrice = Number(variant.price);
+  const stockQuantity = Number(variant.stock_quantity ?? 0);
+  if (!Number.isFinite(unitPrice) || unitPrice <= 0) {
+    throw new CartValidationError('Product price configuration is invalid.', 500, 'INVALID_PRICE');
+  }
+
+  return {
+    product: {
+      id: product.id,
+      name: product.name,
+      image: product.image,
+      category: product.category
+    },
+    variant,
+    unitPrice,
+    stockQuantity,
+    selectedWeight: variant.variant_name
+  };
+};
+
+const formatCartItemRecord = (record) => {
+  const unitPrice = Number(record.unit_price ?? record.unitPrice ?? 0);
+  const quantity = Number(record.quantity || 1);
+  return {
+    itemId: Number(record.item_id ?? record.itemId ?? record.id),
+    id: record.product_id || record.id,
+    productId: record.product_id || record.id,
+    variantId: record.variant_id !== undefined && record.variant_id !== null ? Number(record.variant_id) : (record.variantId ?? null),
+    name: record.product_name || record.name || 'Pickle Item',
+    selectedWeight: record.selected_weight || record.selectedWeight || '500g',
+    unitPrice,
+    lineTotal: Number((unitPrice * quantity).toFixed(2)),
+    quantity,
+    stock: Number(record.stock_quantity ?? record.stock ?? 0),
+    image: record.image_url || record.image || '/images/mango_pickle.png',
+    category: record.category || 'veg-pickles'
+  };
+};
+
+const getOrCreateActiveMySqlCart = async (numericUserId) => {
+  const [carts] = await dbPool.execute(
+    `SELECT * FROM carts WHERE user_id = ? AND status = 'ACTIVE'`,
+    [numericUserId]
+  );
+  if (carts[0]) return carts[0];
+  try {
+    const [res] = await dbPool.execute(
+      `INSERT INTO carts (user_id, status) VALUES (?, 'ACTIVE')`,
+      [numericUserId]
+    );
+    return { id: res.insertId, user_id: numericUserId, status: 'ACTIVE' };
+  } catch (err) {
+    // Handle concurrent creation race via unique_active_cart
+    const [retry] = await dbPool.execute(
+      `SELECT * FROM carts WHERE user_id = ? AND status = 'ACTIVE'`,
+      [numericUserId]
+    );
+    if (retry[0]) return retry[0];
+    throw err;
+  }
+};
+
+const getOrCreateInMemoryCart = (numericUserId) => {
+  let cart = CARTS_DB.find(c => Number(c.user_id) === numericUserId && c.status === 'ACTIVE');
+  if (!cart) {
+    cart = { id: CARTS_DB.length + 1, user_id: numericUserId, status: 'ACTIVE', items: [] };
+    CARTS_DB.push(cart);
+  }
+  return cart;
+};
+
+const formatInMemoryCartItems = (rawItems) => {
+  const formatted = [];
+  for (const raw of rawItems) {
+    const product = PRODUCTS_DB.find(p => p.id === (raw.product_id || raw.id));
+    if (!product || product.is_active === false || product.isActive === false) continue;
+    const variants = getInMemoryVariantsForProduct(product);
+    const variant = raw.variant_id
+      ? variants.find(v => v.id === Number(raw.variant_id))
+      : variants.find(v => v.variant_name === (raw.selected_weight || raw.selectedWeight || '500g'));
+    if (!variant || !variant.is_active) continue;
+
+    formatted.push(formatCartItemRecord({
+      item_id: raw.item_id ?? raw.itemId,
+      product_id: product.id,
+      variant_id: variant.id,
+      product_name: product.name,
+      selected_weight: variant.variant_name,
+      unit_price: variant.price,
+      quantity: raw.quantity,
+      stock_quantity: variant.stock_quantity,
+      image_url: product.image,
+      category: product.category
+    }));
+  }
+  return formatted;
 };
 
 export const getUserActiveCartFromDb = async (userId) => {
   const numericUserId = Number(userId);
+  if (!Number.isInteger(numericUserId) || numericUserId <= 0) {
+    throw new CartValidationError('Authenticated user is invalid.', 401, 'UNAUTHORIZED');
+  }
 
   if (await ensureDb()) {
     try {
-      let [carts] = await dbPool.execute(`SELECT * FROM carts WHERE user_id = ? AND status = 'ACTIVE'`, [numericUserId]);
-      let cart = carts[0];
-      if (!cart) {
-        const [res] = await dbPool.execute(`INSERT INTO carts (user_id, status) VALUES (?, 'ACTIVE')`, [numericUserId]);
-        cart = { id: res.insertId, user_id: numericUserId, status: 'ACTIVE' };
-      }
-
+      const cart = await getOrCreateActiveMySqlCart(numericUserId);
       const [items] = await dbPool.execute(
-        `SELECT ci.*, p.name as product_name, p.image_url, p.category 
-         FROM cart_items ci 
-         LEFT JOIN products p ON ci.product_id = p.id 
-         WHERE ci.cart_id = ?`,
+        `SELECT ci.id AS item_id, ci.cart_id, ci.product_id, ci.variant_id,
+                COALESCE(pv.variant_name, ci.selected_weight, '500g') AS selected_weight,
+                ci.quantity,
+                COALESCE(pv.price, p.base_price, ci.unit_price) AS unit_price,
+                COALESCE(pv.stock_quantity, 0) AS stock_quantity,
+                p.name AS product_name, p.image_url, p.category
+         FROM cart_items ci
+         INNER JOIN products p ON ci.product_id = p.id AND p.is_active = TRUE
+         LEFT JOIN product_variants pv ON ci.variant_id = pv.id
+         WHERE ci.cart_id = ? AND (pv.id IS NULL OR pv.is_active = TRUE)
+         ORDER BY ci.created_at ASC, ci.id ASC`,
         [cart.id]
       );
-      return formatCartItems(items);
+      return items.map(formatCartItemRecord);
     } catch (err) {
       console.warn('MySQL getActiveCart error:', err.message);
     }
   }
 
-  let cart = CARTS_DB.find(c => Number(c.user_id) === numericUserId && c.status === 'ACTIVE');
-  if (!cart) {
-    cart = { id: CARTS_DB.length + 1, user_id: numericUserId, status: 'ACTIVE', items: [] };
-    CARTS_DB.push(cart);
+  const cart = getOrCreateInMemoryCart(numericUserId);
+  return formatInMemoryCartItems(cart.items || []);
+};
+
+export const addCartItemInDb = async (userId, { productId, variantId = null, selectedWeight = null, quantity = 1 }) => {
+  const numericUserId = Number(userId);
+  const qty = parseStrictQuantity(quantity);
+  const resolved = await resolveProductAndVariant({ productId, variantId, selectedWeight });
+
+  if (resolved.stockQuantity <= 0) {
+    throw new CartValidationError(
+      `${resolved.product.name} (${resolved.selectedWeight}) is currently out of stock.`,
+      400,
+      'INSUFFICIENT_STOCK',
+      { availableStock: 0 }
+    );
   }
-  return formatCartItems(cart.items || []);
+
+  if (await ensureDb()) {
+    try {
+      const cart = await getOrCreateActiveMySqlCart(numericUserId);
+      const [existingRows] = await dbPool.execute(
+        `SELECT * FROM cart_items WHERE cart_id = ? AND product_id = ? AND variant_id = ?`,
+        [cart.id, resolved.product.id, resolved.variant.id]
+      );
+
+      const existing = existingRows[0];
+      const newQuantity = existing ? Number(existing.quantity) + qty : qty;
+
+      if (newQuantity > resolved.stockQuantity) {
+        throw new CartValidationError(
+          `Only ${resolved.stockQuantity} units available in stock for ${resolved.product.name} (${resolved.selectedWeight}).`,
+          400,
+          'INSUFFICIENT_STOCK',
+          { availableStock: resolved.stockQuantity }
+        );
+      }
+
+      if (existing) {
+        await dbPool.execute(
+          `UPDATE cart_items SET quantity = ?, unit_price = ?, selected_weight = ? WHERE id = ?`,
+          [newQuantity, resolved.unitPrice, resolved.selectedWeight, existing.id]
+        );
+      } else {
+        await dbPool.execute(
+          `INSERT INTO cart_items (cart_id, product_id, variant_id, selected_weight, quantity, unit_price)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+          [cart.id, resolved.product.id, resolved.variant.id, resolved.selectedWeight, newQuantity, resolved.unitPrice]
+        );
+      }
+
+      return await getUserActiveCartFromDb(numericUserId);
+    } catch (err) {
+      if (err instanceof CartValidationError) throw err;
+      console.warn('MySQL addCartItem error:', err.message);
+    }
+  }
+
+  const cart = getOrCreateInMemoryCart(numericUserId);
+  const existing = cart.items.find(
+    i => i.product_id === resolved.product.id && Number(i.variant_id) === Number(resolved.variant.id)
+  );
+  const newQuantity = existing ? Number(existing.quantity) + qty : qty;
+
+  if (newQuantity > resolved.stockQuantity) {
+    throw new CartValidationError(
+      `Only ${resolved.stockQuantity} units available in stock for ${resolved.product.name} (${resolved.selectedWeight}).`,
+      400,
+      'INSUFFICIENT_STOCK',
+      { availableStock: resolved.stockQuantity }
+    );
+  }
+
+  if (existing) {
+    existing.quantity = newQuantity;
+    existing.unit_price = resolved.unitPrice;
+    existing.selected_weight = resolved.selectedWeight;
+  } else {
+    cart.items.push({
+      item_id: nextInMemoryCartItemId++,
+      cart_id: cart.id,
+      product_id: resolved.product.id,
+      variant_id: resolved.variant.id,
+      selected_weight: resolved.selectedWeight,
+      quantity: newQuantity,
+      unit_price: resolved.unitPrice
+    });
+  }
+
+  return await getUserActiveCartFromDb(numericUserId);
+};
+
+export const updateCartItemQuantityInDb = async (userId, itemId, quantity) => {
+  const numericUserId = Number(userId);
+  const numericItemId = Number(itemId);
+  if (!Number.isInteger(numericItemId) || numericItemId <= 0) {
+    throw new CartValidationError('Invalid cart item ID.', 400, 'INVALID_CART_ITEM_ID');
+  }
+  const qty = parseStrictQuantity(quantity);
+
+  if (await ensureDb()) {
+    try {
+      const cart = await getOrCreateActiveMySqlCart(numericUserId);
+      const [rows] = await dbPool.execute(
+        `SELECT * FROM cart_items WHERE id = ? AND cart_id = ?`,
+        [numericItemId, cart.id]
+      );
+      const cartItem = rows[0];
+      if (!cartItem) {
+        throw new CartValidationError('Cart item not found.', 404, 'CART_ITEM_NOT_FOUND');
+      }
+
+      const resolved = await resolveProductAndVariant({
+        productId: cartItem.product_id,
+        variantId: cartItem.variant_id,
+        selectedWeight: cartItem.selected_weight
+      });
+
+      if (qty > resolved.stockQuantity) {
+        throw new CartValidationError(
+          `Only ${resolved.stockQuantity} units available in stock for ${resolved.product.name} (${resolved.selectedWeight}).`,
+          400,
+          'INSUFFICIENT_STOCK',
+          { availableStock: resolved.stockQuantity }
+        );
+      }
+
+      await dbPool.execute(
+        `UPDATE cart_items SET quantity = ?, unit_price = ?, variant_id = ?, selected_weight = ? WHERE id = ? AND cart_id = ?`,
+        [qty, resolved.unitPrice, resolved.variant.id, resolved.selectedWeight, numericItemId, cart.id]
+      );
+
+      return await getUserActiveCartFromDb(numericUserId);
+    } catch (err) {
+      if (err instanceof CartValidationError) throw err;
+      console.warn('MySQL updateCartItem error:', err.message);
+    }
+  }
+
+  const cart = getOrCreateInMemoryCart(numericUserId);
+  const cartItem = cart.items.find(i => Number(i.item_id) === numericItemId);
+  if (!cartItem) {
+    throw new CartValidationError('Cart item not found.', 404, 'CART_ITEM_NOT_FOUND');
+  }
+
+  const resolved = await resolveProductAndVariant({
+    productId: cartItem.product_id,
+    variantId: cartItem.variant_id,
+    selectedWeight: cartItem.selected_weight
+  });
+
+  if (qty > resolved.stockQuantity) {
+    throw new CartValidationError(
+      `Only ${resolved.stockQuantity} units available in stock for ${resolved.product.name} (${resolved.selectedWeight}).`,
+      400,
+      'INSUFFICIENT_STOCK',
+      { availableStock: resolved.stockQuantity }
+    );
+  }
+
+  cartItem.quantity = qty;
+  cartItem.unit_price = resolved.unitPrice;
+  cartItem.variant_id = resolved.variant.id;
+  cartItem.selected_weight = resolved.selectedWeight;
+
+  return await getUserActiveCartFromDb(numericUserId);
+};
+
+export const removeCartItemInDb = async (userId, itemId) => {
+  const numericUserId = Number(userId);
+  const numericItemId = Number(itemId);
+  if (!Number.isInteger(numericItemId) || numericItemId <= 0) {
+    throw new CartValidationError('Invalid cart item ID.', 400, 'INVALID_CART_ITEM_ID');
+  }
+
+  if (await ensureDb()) {
+    try {
+      const cart = await getOrCreateActiveMySqlCart(numericUserId);
+      const [result] = await dbPool.execute(
+        `DELETE FROM cart_items WHERE id = ? AND cart_id = ?`,
+        [numericItemId, cart.id]
+      );
+      if (result.affectedRows === 0) {
+        throw new CartValidationError('Cart item not found.', 404, 'CART_ITEM_NOT_FOUND');
+      }
+      return await getUserActiveCartFromDb(numericUserId);
+    } catch (err) {
+      if (err instanceof CartValidationError) throw err;
+      console.warn('MySQL removeCartItem error:', err.message);
+    }
+  }
+
+  const cart = getOrCreateInMemoryCart(numericUserId);
+  const idx = cart.items.findIndex(i => Number(i.item_id) === numericItemId);
+  if (idx === -1) {
+    throw new CartValidationError('Cart item not found.', 404, 'CART_ITEM_NOT_FOUND');
+  }
+  cart.items.splice(idx, 1);
+  return await getUserActiveCartFromDb(numericUserId);
 };
 
 export const saveUserCartToDb = async (userId, items = []) => {
   const numericUserId = Number(userId);
-  const formattedItems = formatCartItems(items);
+  if (!Array.isArray(items)) {
+    throw new CartValidationError('Items must be an array.', 400, 'INVALID_PAYLOAD');
+  }
+
+  // Always resolve & merge server-side prices/stock; ignore any client-provided price
+  const validatedMap = new Map();
+  for (const raw of items) {
+    const qty = parseStrictQuantity(raw.quantity ?? 1);
+    const resolved = await resolveProductAndVariant({
+      productId: raw.productId || raw.product_id || raw.id,
+      variantId: raw.variantId || raw.variant_id,
+      selectedWeight: raw.selectedWeight || raw.selected_weight
+    });
+    const key = `${resolved.product.id}__${resolved.variant.id}`;
+    const combinedQty = (validatedMap.get(key)?.quantity || 0) + qty;
+    if (combinedQty > resolved.stockQuantity) {
+      throw new CartValidationError(
+        `Only ${resolved.stockQuantity} units available in stock for ${resolved.product.name} (${resolved.selectedWeight}).`,
+        400,
+        'INSUFFICIENT_STOCK',
+        { availableStock: resolved.stockQuantity }
+      );
+    }
+    validatedMap.set(key, {
+      product_id: resolved.product.id,
+      variant_id: resolved.variant.id,
+      selected_weight: resolved.selectedWeight,
+      quantity: combinedQty,
+      unit_price: resolved.unitPrice
+    });
+  }
+
+  const sanitizedItems = Array.from(validatedMap.values());
 
   if (await ensureDb()) {
     try {
-      let [carts] = await dbPool.execute(`SELECT * FROM carts WHERE user_id = ? AND status = 'ACTIVE'`, [numericUserId]);
-      let cart = carts[0];
-      if (!cart) {
-        const [res] = await dbPool.execute(`INSERT INTO carts (user_id, status) VALUES (?, 'ACTIVE')`, [numericUserId]);
-        cart = { id: res.insertId, user_id: numericUserId, status: 'ACTIVE' };
-      }
-
+      const cart = await getOrCreateActiveMySqlCart(numericUserId);
       await dbPool.execute(`DELETE FROM cart_items WHERE cart_id = ?`, [cart.id]);
-
-      for (const item of formattedItems) {
+      for (const item of sanitizedItems) {
         await dbPool.execute(
-          `INSERT INTO cart_items (cart_id, product_id, selected_weight, quantity, unit_price) 
-           VALUES (?, ?, ?, ?, ?)`,
-          [cart.id, item.id, item.selectedWeight, item.quantity, item.unitPrice]
+          `INSERT INTO cart_items (cart_id, product_id, variant_id, selected_weight, quantity, unit_price)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+          [cart.id, item.product_id, item.variant_id, item.selected_weight, item.quantity, item.unit_price]
         );
       }
-      return formattedItems;
+      return await getUserActiveCartFromDb(numericUserId);
     } catch (err) {
       console.warn('MySQL saveUserCart error:', err.message);
     }
   }
 
-  let cart = CARTS_DB.find(c => Number(c.user_id) === numericUserId && c.status === 'ACTIVE');
-  if (!cart) {
-    cart = { id: CARTS_DB.length + 1, user_id: numericUserId, status: 'ACTIVE', items: [] };
-    CARTS_DB.push(cart);
-  }
-  cart.items = formattedItems;
-  return formattedItems;
+  const cart = getOrCreateInMemoryCart(numericUserId);
+  cart.items = sanitizedItems.map(item => ({
+    item_id: nextInMemoryCartItemId++,
+    cart_id: cart.id,
+    ...item
+  }));
+  return await getUserActiveCartFromDb(numericUserId);
 };
 
 export const mergeUserCartInDb = async (userId, guestItems = []) => {
-  const existingItems = await getUserActiveCartFromDb(userId);
-  if (!guestItems || guestItems.length === 0) {
-    return existingItems;
+  const numericUserId = Number(userId);
+  if (!Array.isArray(guestItems) || guestItems.length === 0) {
+    return { items: await getUserActiveCartFromDb(numericUserId), warnings: [] };
   }
 
-  const mergedMap = new Map();
+  const existingItems = await getUserActiveCartFromDb(numericUserId);
+  const warnings = [];
+  const existingMap = new Map();
+  for (const item of existingItems) {
+    const key = `${item.productId}__${item.variantId || item.selectedWeight}`;
+    existingMap.set(key, { ...item });
+  }
 
-  existingItems.forEach(item => {
-    const key = `${item.id}_${item.selectedWeight}`;
-    mergedMap.set(key, { ...item });
-  });
+  for (const rawGuest of guestItems) {
+    const productId = rawGuest?.productId || rawGuest?.product_id || rawGuest?.id;
+    const variantId = rawGuest?.variantId || rawGuest?.variant_id || null;
+    const selectedWeight = rawGuest?.selectedWeight || rawGuest?.selected_weight || '500g';
 
-  guestItems.forEach(guestItem => {
-    const key = `${guestItem.id}_${guestItem.selectedWeight}`;
-    if (mergedMap.has(key)) {
-      const existing = mergedMap.get(key);
-      existing.quantity += Number(guestItem.quantity || 1);
-    } else {
-      mergedMap.set(key, { ...guestItem, quantity: Number(guestItem.quantity || 1) });
+    let requestedQty = Number(rawGuest?.quantity ?? 1);
+    if (!Number.isFinite(requestedQty) || !Number.isInteger(requestedQty) || requestedQty < 1) {
+      requestedQty = 1;
     }
-  });
 
-  const mergedList = Array.from(mergedMap.values());
-  return await saveUserCartToDb(userId, mergedList);
+    try {
+      const resolved = await resolveProductAndVariant({ productId, variantId, selectedWeight });
+      if (resolved.stockQuantity <= 0) {
+        warnings.push(`${resolved.product.name} (${resolved.selectedWeight}) is out of stock and was skipped.`);
+        continue;
+      }
+
+      const key = `${resolved.product.id}__${resolved.variant.id}`;
+      const current = existingMap.get(key);
+      const currentQty = current ? Number(current.quantity) : 0;
+      const desiredQty = currentQty + requestedQty;
+      const clampedQty = Math.min(desiredQty, resolved.stockQuantity, 99);
+
+      if (clampedQty < desiredQty) {
+        warnings.push(
+          `Adjusted ${resolved.product.name} (${resolved.selectedWeight}) quantity to available stock (${clampedQty}).`
+        );
+      }
+
+      if (current) {
+        await updateCartItemQuantityInDb(numericUserId, current.itemId, clampedQty);
+        current.quantity = clampedQty;
+      } else {
+        const updatedCart = await addCartItemInDb(numericUserId, {
+          productId: resolved.product.id,
+          variantId: resolved.variant.id,
+          selectedWeight: resolved.selectedWeight,
+          quantity: clampedQty
+        });
+        const created = updatedCart.find(
+          i => i.productId === resolved.product.id && Number(i.variantId) === Number(resolved.variant.id)
+        );
+        if (created) existingMap.set(key, { ...created });
+      }
+    } catch (err) {
+      warnings.push(err.message || `Skipped unavailable cart item (${productId || 'unknown'}).`);
+    }
+  }
+
+  return {
+    items: await getUserActiveCartFromDb(numericUserId),
+    warnings
+  };
 };
 
 export const clearUserCartInDb = async (userId) => {
@@ -650,6 +1280,49 @@ export const clearUserCartInDb = async (userId) => {
     cart.items = [];
   }
   return [];
+};
+
+export const validateOrderItemsStockAndPrice = async (items = []) => {
+  if (!Array.isArray(items) || items.length === 0) {
+    throw new CartValidationError('Order must contain at least one item.', 400, 'EMPTY_ORDER_ITEMS');
+  }
+
+  const combinedQtyByKey = new Map();
+  const resolvedItems = [];
+
+  for (const item of items) {
+    const qty = parseStrictQuantity(item.quantity ?? 1);
+    const resolved = await resolveProductAndVariant({
+      productId: item.productId || item.product_id || item.id,
+      variantId: item.variantId || item.variant_id || null,
+      selectedWeight: item.selectedWeight || item.selected_weight || '500g'
+    });
+
+    const key = `${resolved.product.id}__${resolved.variant.id}`;
+    const totalQtyForVariant = (combinedQtyByKey.get(key) || 0) + qty;
+    if (totalQtyForVariant > resolved.stockQuantity) {
+      throw new CartValidationError(
+        `Insufficient stock for ${resolved.product.name} (${resolved.selectedWeight}). Available: ${resolved.stockQuantity}.`,
+        400,
+        'INSUFFICIENT_STOCK',
+        { availableStock: resolved.stockQuantity }
+      );
+    }
+    combinedQtyByKey.set(key, totalQtyForVariant);
+
+    resolvedItems.push({
+      productId: resolved.product.id,
+      variantId: resolved.variant.id,
+      name: resolved.product.name,
+      selectedWeight: resolved.selectedWeight,
+      quantity: qty,
+      unitPrice: resolved.unitPrice,
+      lineTotal: Number((resolved.unitPrice * qty).toFixed(2))
+    });
+  }
+
+  const subtotal = resolvedItems.reduce((sum, i) => sum + i.lineTotal, 0);
+  return { items: resolvedItems, subtotal: Number(subtotal.toFixed(2)) };
 };
 
 // =======================================================

@@ -22,6 +22,8 @@ const ProductDetails = () => {
   const [quantity, setQuantity] = useState(1);
   const [activeTab, setActiveTab] = useState('description');
   const [addedToast, setAddedToast] = useState(false);
+  const [actionError, setActionError] = useState(null);
+  const [isUpdatingCart, setIsUpdatingCart] = useState(false);
 
   const { addToCart } = useCart();
   const { toggleWishlist, isInWishlist } = useWishlist();
@@ -90,14 +92,34 @@ const ProductDetails = () => {
   const calculatedPrice = localizedProduct.weightPrices?.[selectedWeight] || localizedProduct.price;
   const isFavorite = isInWishlist(product.id);
 
-  const handleAddToCart = () => {
-    addToCart(product, selectedWeight, quantity);
+  const handleAddToCart = async () => {
+    if (isUpdatingCart) return;
+    setActionError(null);
+    setIsUpdatingCart(true);
+    const res = await addToCart(product, selectedWeight, quantity);
+    setIsUpdatingCart(false);
+
+    if (res && res.success === false) {
+      setActionError(res.message);
+      return;
+    }
+
     setAddedToast(true);
     setTimeout(() => setAddedToast(false), 2500);
   };
 
-  const handleBuyNow = () => {
-    addToCart(product, selectedWeight, quantity);
+  const handleBuyNow = async () => {
+    if (isUpdatingCart) return;
+    setActionError(null);
+    setIsUpdatingCart(true);
+    const res = await addToCart(product, selectedWeight, quantity);
+    setIsUpdatingCart(false);
+
+    if (res && res.success === false) {
+      setActionError(res.message);
+      return;
+    }
+
     navigate('/checkout');
   };
 
@@ -131,6 +153,20 @@ const ProductDetails = () => {
             gap: '10px'
           }}>
             <Check size={20} /> {quantity}x {localizedProduct.name} ({selectedWeight}) {t('productDetails.addedToastSuffix')}
+          </div>
+        )}
+
+        {actionError && (
+          <div role="alert" style={{
+            background: '#fde8e8',
+            color: '#9b1c1c',
+            border: '1px solid #f8b4b4',
+            padding: '12px 16px',
+            borderRadius: '8px',
+            marginBottom: '20px',
+            fontWeight: 600
+          }}>
+            {actionError}
           </div>
         )}
 
