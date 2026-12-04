@@ -346,6 +346,26 @@ export const TRANSLATIONS = {
       recommendedBadge: 'RECOMMENDED MATCH',
       packLabel: '(500g Pack)',
       retakeTitle: 'Retake Quiz'
+    },
+    admin: {
+      accessDeniedTitle: '403 — Access Denied',
+      accessDeniedMessage: 'You do not have administrator permissions to view this page.',
+      returnHome: 'Return to Home',
+      switchAdminBtn: 'Sign in with Admin Account',
+      verifyingAdmin: 'Verifying administrator permissions...',
+      shellTitle: 'Admin Authorization Ready',
+      shellSubtitle: 'Backend and frontend RBAC protection verified.',
+      authorizedAs: 'Signed in as:',
+      statsProducts: 'Products',
+      statsOrders: 'Orders',
+      statsUsers: 'Registered Users',
+      loginTitle: 'Admin Portal Login',
+      loginSubtitle: 'Sign in with an administrator account to access admin tools',
+      signInBtn: 'Sign In to Admin Portal',
+      notAdminError: 'Access denied. This account does not have administrator privileges.',
+      customerNoticePrefix: 'Currently signed in as customer',
+      customerNoticeSuffix: 'Sign in below with an Admin account to switch.',
+      backToStore: '← Back to Storefront'
     }
   },
 
@@ -686,6 +706,26 @@ export const TRANSLATIONS = {
       recommendedBadge: 'సూచించిన ఎంపిక',
       packLabel: '(500గ్రా ప్యాక్)',
       retakeTitle: 'మళ్ళీ క్విజ్ చేయండి'
+    },
+    admin: {
+      accessDeniedTitle: '403 — అనుమతి లేదు',
+      accessDeniedMessage: 'ఈ పేజీని చూడటానికి మీకు అడ్మినిస్ట్రేటర్ అనుమతి లేదు.',
+      returnHome: 'హోమ్ పేజీకి వెళ్ళండి',
+      switchAdminBtn: 'అడ్మిన్ ఖాతాతో సైన్ ఇన్ చేయండి',
+      verifyingAdmin: 'అడ్మిన్ అనుమతులను పరిశీలిస్తున్నాము...',
+      shellTitle: 'అడ్మిన్ అధీకరణ సిద్ధంగా ఉంది',
+      shellSubtitle: 'బ్యాకెండ్ మరియు ఫ్రంటెండ్ RBAC రక్షణ నిర్ధారించబడింది.',
+      authorizedAs: 'సైన్ ఇన్ చేసిన ఖాతా:',
+      statsProducts: 'ఉత్పత్తులు',
+      statsOrders: 'ఆర్డర్లు',
+      statsUsers: 'నమోదు అయిన వినియోగదారులు',
+      loginTitle: 'అడ్మిన్ పోర్టల్ లాగిన్',
+      loginSubtitle: 'అడ్మిన్ టూల్స్‌ను ఉపయోగించడానికి అడ్మినిస్ట్రేటర్ ఖాతాతో సైన్ ఇన్ చేయండి',
+      signInBtn: 'అడ్మిన్ పోర్టల్‌లో సైన్ ఇన్ చేయండి',
+      notAdminError: 'అనుమతి నిరాకరించబడింది. ఈ ఖాతాకు అడ్మినిస్ట్రేటర్ అనుమతులు లేవు.',
+      customerNoticePrefix: 'ప్రస్తుతం మీరు కస్టమర్ ఖాతాతో లాగిన్ అయి ఉన్నారు:',
+      customerNoticeSuffix: 'మారడానికి క్రింద అడ్మిన్ ఖాతాతో సైన్ ఇన్ చేయండి.',
+      backToStore: '← స్టోర్‌కు తిరిగి వెళ్ళండి'
     }
   }
 };
