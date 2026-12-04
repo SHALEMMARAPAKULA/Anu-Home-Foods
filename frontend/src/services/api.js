@@ -185,11 +185,15 @@ export const api = {
       });
       const data = await res.json();
       if (!res.ok) {
-        return { success: false, message: data.message || 'Session invalid' };
+        return {
+          success: false,
+          unauthorized: res.status === 401 || res.status === 403,
+          message: data.message || 'Session invalid'
+        };
       }
       return data;
     } catch {
-      return { success: false, message: 'Server unreachable' };
+      return { success: false, unauthorized: false, message: 'Server unreachable' };
     }
   },
 

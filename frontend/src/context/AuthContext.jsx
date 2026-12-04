@@ -28,8 +28,8 @@ export const AuthProvider = ({ children }) => {
           if (res.success && res.user) {
             setUser(res.user);
             localStorage.setItem('anu_foods_user', JSON.stringify(res.user));
-          } else {
-            // Token expired or invalid
+          } else if (res.unauthorized) {
+            // Token expired, revoked, invalid, or account deactivated
             setUser(null);
             setToken(null);
             localStorage.removeItem('anu_foods_token');
@@ -69,9 +69,8 @@ export const AuthProvider = ({ children }) => {
   };
 
   const logout = async () => {
-    if (token) {
-      await api.logoutUser(token);
-    }
+    const currentToken = token || localStorage.getItem('anu_foods_token');
+    await api.logoutUser(currentToken);
     setUser(null);
     setToken(null);
     localStorage.removeItem('anu_foods_user');
@@ -92,11 +91,14 @@ export const AuthProvider = ({ children }) => {
     const currentToken = token || localStorage.getItem('anu_foods_token');
     const res = await api.toggleAccountStatus(isActive, currentToken);
     if (res.success && res.user) {
-      setUser(res.user);
-      localStorage.setItem('anu_foods_user', JSON.stringify(res.user));
       if (!isActive) {
-        // Logout if user deactivates their own account
-        setTimeout(() => logout(), 1500);
+        setUser(null);
+        setToken(null);
+        localStorage.removeItem('anu_foods_user');
+        localStorage.removeItem('anu_foods_token');
+      } else {
+        setUser(res.user);
+        localStorage.setItem('anu_foods_user', JSON.stringify(res.user));
       }
     }
     return res;
