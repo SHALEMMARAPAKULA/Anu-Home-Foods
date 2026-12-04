@@ -1,7 +1,10 @@
 import React from 'react';
 import { Search, X } from 'lucide-react';
+import { useLanguage } from '../context/LanguageContext';
 
-const SearchBar = ({ searchTerm, setSearchTerm, placeholder = 'Search pickles (e.g. Mango, Garlic, Chicken)...' }) => {
+const SearchBar = ({ searchTerm, setSearchTerm, placeholder }) => {
+  const { t } = useLanguage();
+
   return (
     <div style={{ position: 'relative', width: '100%', maxWidth: '480px' }}>
       <Search
@@ -13,7 +16,7 @@ const SearchBar = ({ searchTerm, setSearchTerm, placeholder = 'Search pickles (e
         type="text"
         value={searchTerm}
         onChange={(e) => setSearchTerm(e.target.value)}
-        placeholder={placeholder}
+        placeholder={placeholder || t('shop.searchPlaceholder')}
         style={{
           width: '100%',
           padding: '12px 40px 12px 42px',

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { User, Mail, Phone, Lock, AlertCircle, ArrowRight } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useLanguage } from '../context/LanguageContext';
 import '../styles/auth.css';
 
 const Register = () => {
@@ -16,6 +17,7 @@ const Register = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const { register } = useAuth();
+  const { t } = useLanguage();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -30,23 +32,23 @@ const Register = () => {
     setError('');
 
     if (!formData.fullName.trim()) {
-      setError('Please enter your full name.');
+      setError(t('auth.errNameRequired'));
       return;
     }
 
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     if (!emailRegex.test(formData.email.trim())) {
-      setError('Please enter a valid email address.');
+      setError(t('auth.errEmailInvalid'));
       return;
     }
 
     if (formData.password !== formData.confirmPassword) {
-      setError('Passwords do not match.');
+      setError(t('auth.errPasswordMismatch'));
       return;
     }
 
     if (formData.password.length < 6) {
-      setError('Password must be at least 6 characters long.');
+      setError(t('auth.errPasswordLength'));
       return;
     }
 
@@ -62,7 +64,7 @@ const Register = () => {
     if (res.success) {
       navigate(from, { replace: true });
     } else {
-      setError(res.message || 'Registration failed. Please check your information.');
+      setError(res.message || t('auth.errRegisterFailed'));
     }
   };
 
@@ -71,11 +73,11 @@ const Register = () => {
       <div className="auth-card">
         <div className="auth-logo">
           <div className="ahf-badge">AHF</div>
-          <span className="brand-name" style={{ fontSize: '1.4rem' }}>ANU HOME FOODS</span>
+          <span className="brand-name" style={{ fontSize: '1.4rem' }}>{t('brand.name')}</span>
         </div>
 
-        <h1 className="auth-title">Create Account</h1>
-        <p className="auth-subtitle">Join ANU HOME FOODS for authentic homemade Andhra pickles</p>
+        <h1 className="auth-title">{t('auth.registerTitle')}</h1>
+        <p className="auth-subtitle">{t('auth.registerSubtitle')}</p>
 
         {error && (
           <div style={{
@@ -97,7 +99,7 @@ const Register = () => {
 
         <form onSubmit={handleSubmit}>
           <div className="form-group" style={{ textAlign: 'left' }}>
-            <label className="form-label">Full Name *</label>
+            <label className="form-label">{t('auth.fullNameLabel')}</label>
             <div style={{ position: 'relative' }}>
               <User size={18} color="#888" style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' }} />
               <input
@@ -106,7 +108,7 @@ const Register = () => {
                 required
                 className="form-input"
                 style={{ paddingLeft: '40px' }}
-                placeholder="Ramesh Kumar"
+                placeholder={t('auth.fullNamePlaceholder')}
                 value={formData.fullName}
                 onChange={handleInputChange}
               />
@@ -114,7 +116,7 @@ const Register = () => {
           </div>
 
           <div className="form-group" style={{ textAlign: 'left' }}>
-            <label className="form-label">Email Address *</label>
+            <label className="form-label">{t('auth.emailLabel')}</label>
             <div style={{ position: 'relative' }}>
               <Mail size={18} color="#888" style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' }} />
               <input
@@ -131,7 +133,7 @@ const Register = () => {
           </div>
 
           <div className="form-group" style={{ textAlign: 'left' }}>
-            <label className="form-label">Phone Number *</label>
+            <label className="form-label">{t('auth.phoneLabel')}</label>
             <div style={{ position: 'relative' }}>
               <Phone size={18} color="#888" style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' }} />
               <input
@@ -148,7 +150,7 @@ const Register = () => {
           </div>
 
           <div className="form-group" style={{ textAlign: 'left' }}>
-            <label className="form-label">Password * (Min 6 characters)</label>
+            <label className="form-label">{t('auth.passwordMinLabel')}</label>
             <div style={{ position: 'relative' }}>
               <Lock size={18} color="#888" style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' }} />
               <input
@@ -165,7 +167,7 @@ const Register = () => {
           </div>
 
           <div className="form-group" style={{ textAlign: 'left' }}>
-            <label className="form-label">Confirm Password *</label>
+            <label className="form-label">{t('auth.confirmPasswordLabel')}</label>
             <div style={{ position: 'relative' }}>
               <Lock size={18} color="#888" style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' }} />
               <input
@@ -187,13 +189,13 @@ const Register = () => {
             className="btn-primary-gradient"
             style={{ width: '100%', padding: '12px', justifyContent: 'center', marginTop: '10px' }}
           >
-            {isSubmitting ? 'Creating Account...' : 'Create Account'}
+            {isSubmitting ? t('auth.creatingAccount') : t('auth.createAccountBtn')}
             {!isSubmitting && <ArrowRight size={18} style={{ marginLeft: '8px' }} />}
           </button>
         </form>
 
         <div className="auth-footer-link" style={{ marginTop: '25px' }}>
-          Already have an account? <Link to="/login" state={{ from: location.state?.from }}>Sign In</Link>
+          {t('auth.haveAccount')} <Link to="/login" state={{ from: location.state?.from }}>{t('auth.signInLink')}</Link>
         </div>
       </div>
     </div>

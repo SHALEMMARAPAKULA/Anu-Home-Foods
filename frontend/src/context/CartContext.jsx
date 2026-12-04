@@ -155,13 +155,13 @@ export const CartProvider = ({ children }) => {
     if (clean === 'ANU10' || clean === 'PICKLE10') {
       setCoupon(clean);
       setDiscountPercent(10);
-      return { success: true, message: 'Coupon applied! 10% discount added.' };
+      return { success: true, messageKey: 'cart.couponApplied10', message: 'Coupon applied! 10% discount added.' };
     } else if (clean === 'FREESHIP') {
       setCoupon(clean);
       setDiscountPercent(5);
-      return { success: true, message: 'Free shipping coupon applied!' };
+      return { success: true, messageKey: 'cart.couponAppliedFreeShip', message: 'Free shipping coupon applied!' };
     }
-    return { success: false, message: 'Invalid coupon code. Try ANU10!' };
+    return { success: false, messageKey: 'cart.couponInvalid', message: 'Invalid coupon code. Try ANU10!' };
   };
 
   const clearCart = () => {

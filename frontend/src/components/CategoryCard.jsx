@@ -1,15 +1,19 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight } from 'lucide-react';
+import { useLanguage } from '../context/LanguageContext';
 
 const CategoryCard = ({ category }) => {
+  const { getLocalizedCategory, t } = useLanguage();
+  const localizedCategory = getLocalizedCategory(category);
+
   return (
     <div className="category-card">
-      <div className="category-icon">{category.icon}</div>
-      <h3 className="category-title">{category.name}</h3>
-      <p className="category-desc">{category.description}</p>
+      <div className="category-icon">{localizedCategory.icon}</div>
+      <h3 className="category-title">{localizedCategory.name}</h3>
+      <p className="category-desc">{localizedCategory.description}</p>
       <Link
-        to={`/shop?category=${category.id}`}
+        to={`/shop?category=${localizedCategory.id}`}
         style={{
           display: 'inline-flex',
           alignItems: 'center',
@@ -19,7 +23,7 @@ const CategoryCard = ({ category }) => {
           fontSize: '0.94rem'
         }}
       >
-        Explore Pickles <ArrowRight size={16} />
+        {t('common.explorePickles')} <ArrowRight size={16} />
       </Link>
     </div>
   );
