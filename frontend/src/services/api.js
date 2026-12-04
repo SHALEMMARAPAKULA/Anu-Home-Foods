@@ -309,6 +309,25 @@ export const api = {
       // Local storage already cleared in CartContext
     }
     return { success: false };
+  },
+
+  // -------------------------------------------------------
+  // ADMIN AUTHORIZATION ENDPOINT
+  // -------------------------------------------------------
+  getAdminDashboard: async (token) => {
+    try {
+      const res = await fetchWithTimeout(`${API_BASE_URL}/admin/dashboard`, {
+        method: 'GET',
+        headers: getAuthHeaders(token)
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        return { success: false, status: res.status, message: data.message || 'Access denied.' };
+      }
+      return data;
+    } catch {
+      return { success: false, message: 'Server unreachable' };
+    }
   }
 };
 

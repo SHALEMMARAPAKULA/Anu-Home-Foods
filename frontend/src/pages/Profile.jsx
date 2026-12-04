@@ -4,6 +4,7 @@ import { User, Mail, Phone, Calendar, Clock, ShieldCheck, ShoppingBag, LogOut, C
 import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
 import { useLanguage } from '../context/LanguageContext';
+import { isAdminUser } from '../utils/roles';
 import '../styles/auth.css';
 
 const Profile = () => {
@@ -368,6 +369,24 @@ const Profile = () => {
         }}>
           <ShieldCheck color="var(--pickle-green)" size={22} /> {t('profile.quickCheckout')}
         </Link>
+
+        {isAdminUser(user) && (
+          <Link to="/admin/dashboard" style={{
+            background: 'var(--white)',
+            padding: '20px',
+            borderRadius: '10px',
+            boxShadow: 'var(--shadow-sm)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '12px',
+            textDecoration: 'none',
+            color: 'var(--chili-red)',
+            fontWeight: 700,
+            border: '1px solid rgba(184, 24, 32, 0.2)'
+          }}>
+            <ShieldCheck color="var(--chili-red)" size={22} /> {t('admin.shellTitle')} →
+          </Link>
+        )}
       </div>
     </div>
   );

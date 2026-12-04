@@ -487,6 +487,18 @@ export const updateUserStatus = async (userId, isActive) => {
   return user;
 };
 
+export const getAllUsersFromDb = async () => {
+  if (await ensureDb()) {
+    try {
+      const [rows] = await dbPool.execute(`SELECT * FROM users ORDER BY created_at DESC`);
+      return rows.map(sanitizeUser);
+    } catch (err) {
+      console.warn('MySQL getAllUsers error:', err.message);
+    }
+  }
+  return USERS_DB.map(sanitizeUser);
+};
+
 // =======================================================
 // 2. Products & Variants Repository
 // =======================================================
