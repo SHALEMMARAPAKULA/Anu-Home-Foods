@@ -12,10 +12,22 @@ const ProductCard = ({ product }) => {
   const { getLocalizedProduct, t } = useLanguage();
   const [adding, setAdding] = useState(false);
   const [justAdded, setJustAdded] = useState(false);
+  const [togglingWishlist, setTogglingWishlist] = useState(false);
   const [cardError, setCardError] = useState(null);
 
   const localizedProduct = getLocalizedProduct(product);
   const isFavorite = isInWishlist(product.id);
+
+  const handleToggleWishlist = async () => {
+    if (togglingWishlist) return;
+    setTogglingWishlist(true);
+    setCardError(null);
+    const res = await toggleWishlist(product);
+    setTogglingWishlist(false);
+    if (res && res.success === false) {
+      setCardError(res.message);
+    }
+  };
 
   const handleQuickAdd = async () => {
     if (adding) return;
@@ -47,7 +59,8 @@ const ProductCard = ({ product }) => {
         {/* Wishlist Button */}
         <button
           className={`wishlist-btn ${isFavorite ? 'active' : ''}`}
-          onClick={() => toggleWishlist(product)}
+          disabled={togglingWishlist}
+          onClick={handleToggleWishlist}
           aria-label={t('common.addToWishlist')}
           title={isFavorite ? t('common.removeFromWishlist') : t('common.addToWishlist')}
         >

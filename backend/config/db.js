@@ -1326,47 +1326,211 @@ export const validateOrderItemsStockAndPrice = async (items = []) => {
 };
 
 // =======================================================
-// 4. Wishlist Repository
+// 4. Persistent Wishlist Repository
 // =======================================================
+export class WishlistValidationError extends Error {
+  constructor(message, status = 400, code = 'WISHLIST_VALIDATION_ERROR') {
+    super(message);
+    this.name = 'WishlistValidationError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+let nextInMemoryWishlistId = 1;
+
+const validateWishlistProduct = async (productId) => {
+  const normalizedProductId = typeof productId === 'string' ? productId.trim() : '';
+  if (!normalizedProductId) {
+    throw new WishlistValidationError('Product ID is required.', 400, 'INVALID_PRODUCT_ID');
+  }
+
+  if (await ensureDb()) {
+    try {
+      const [products] = await dbPool.execute(`SELECT * FROM products WHERE id = ?`, [normalizedProductId]);
+      const product = products[0];
+      if (!product) {
+        throw new WishlistValidationError('Product not found.', 404, 'PRODUCT_NOT_FOUND');
+      }
+      if (!Boolean(Number(product.is_active))) {
+        throw new WishlistValidationError('This product is currently inactive or unavailable.', 400, 'PRODUCT_INACTIVE');
+      }
+      return { id: product.id, name: product.name };
+    } catch (err) {
+      if (err instanceof WishlistValidationError) throw err;
+      console.warn('MySQL validateWishlistProduct error:', err.message);
+    }
+  }
+
+  const product = PRODUCTS_DB.find(p => p.id === normalizedProductId);
+  if (!product) {
+    throw new WishlistValidationError('Product not found.', 404, 'PRODUCT_NOT_FOUND');
+  }
+  if (product.is_active === false || product.isActive === false) {
+    throw new WishlistValidationError('This product is currently inactive or unavailable.', 400, 'PRODUCT_INACTIVE');
+  }
+  return { id: product.id, name: product.name };
+};
+
 export const getUserWishlistFromDb = async (userId) => {
+  const numericUserId = Number(userId);
+  if (!Number.isInteger(numericUserId) || numericUserId <= 0) {
+    throw new WishlistValidationError('Authenticated user is invalid.', 401, 'UNAUTHORIZED');
+  }
+
   if (await ensureDb()) {
     try {
       const [rows] = await dbPool.execute(
-        `SELECT w.*, p.name, p.base_price, p.image_url FROM wishlist w JOIN products p ON w.product_id = p.id WHERE w.user_id = ?`,
-        [userId]
+        `SELECT w.id AS wishlist_id, w.product_id, w.created_at,
+                p.name, p.category, p.base_price, p.old_price, p.rating,
+                p.reviews_count, p.is_veg, p.is_bestseller, p.discount,
+                p.image_url, p.short_description
+         FROM wishlist w
+         INNER JOIN products p ON w.product_id = p.id
+         WHERE w.user_id = ? AND p.is_active = TRUE
+         ORDER BY w.created_at DESC, w.id DESC`,
+        [numericUserId]
       );
-      return rows;
+
+      const allCatalog = await getAllProductsFromDb();
+      const catalogMap = new Map(allCatalog.map(p => [p.id, p]));
+
+      return rows.map(row => {
+        const enriched = catalogMap.get(row.product_id);
+        return {
+          ...(enriched || {}),
+          wishlistId: Number(row.wishlist_id),
+          id: row.product_id,
+          productId: row.product_id,
+          name: enriched?.name || row.name,
+          category: enriched?.category || row.category,
+          price: enriched?.price ?? Number(row.base_price),
+          oldPrice: enriched?.oldPrice ?? (row.old_price !== null ? Number(row.old_price) : null),
+          rating: enriched?.rating ?? Number(row.rating || 5),
+          reviewsCount: enriched?.reviewsCount ?? Number(row.reviews_count || 0),
+          isVeg: enriched?.isVeg ?? Boolean(Number(row.is_veg)),
+          isBestSeller: enriched?.isBestSeller ?? Boolean(Number(row.is_bestseller)),
+          discount: enriched?.discount ?? row.discount,
+          image: enriched?.image || row.image_url,
+          shortDescription: enriched?.shortDescription || row.short_description,
+          addedAt: row.created_at
+        };
+      });
     } catch (err) {
       console.warn('MySQL getWishlist error:', err.message);
     }
   }
-  return WISHLIST_DB.filter(w => w.user_id === userId);
+
+  const results = [];
+  for (const w of WISHLIST_DB) {
+    if (Number(w.user_id) !== numericUserId) continue;
+    const product = PRODUCTS_DB.find(p => p.id === w.product_id);
+    if (!product || product.is_active === false || product.isActive === false) continue;
+    results.push({
+      ...product,
+      variants: getInMemoryVariantsForProduct(product),
+      wishlistId: w.id,
+      productId: product.id,
+      addedAt: w.created_at
+    });
+  }
+  return results;
 };
 
-export const toggleWishlistItemInDb = async (userId, productId) => {
+export const addWishlistItemToDb = async (userId, productId) => {
+  const numericUserId = Number(userId);
+  if (!Number.isInteger(numericUserId) || numericUserId <= 0) {
+    throw new WishlistValidationError('Authenticated user is invalid.', 401, 'UNAUTHORIZED');
+  }
+
+  const product = await validateWishlistProduct(productId);
+
   if (await ensureDb()) {
     try {
-      const [rows] = await dbPool.execute(`SELECT * FROM wishlist WHERE user_id = ? AND product_id = ?`, [userId, productId]);
-      if (rows.length > 0) {
-        await dbPool.execute(`DELETE FROM wishlist WHERE id = ?`, [rows[0].id]);
-        return { action: 'REMOVED', productId };
-      } else {
-        await dbPool.execute(`INSERT INTO wishlist (user_id, product_id) VALUES (?, ?)`, [userId, productId]);
-        return { action: 'ADDED', productId };
+      let duplicate = false;
+      try {
+        await dbPool.execute(
+          `INSERT INTO wishlist (user_id, product_id) VALUES (?, ?)`,
+          [numericUserId, product.id]
+        );
+      } catch (insertErr) {
+        if (insertErr?.code === 'ER_DUP_ENTRY' || insertErr?.errno === 1062) {
+          duplicate = true;
+        } else {
+          throw insertErr;
+        }
       }
+      const items = await getUserWishlistFromDb(numericUserId);
+      return { duplicate, items };
     } catch (err) {
-      console.warn('MySQL toggleWishlist error:', err.message);
+      if (err instanceof WishlistValidationError) throw err;
+      console.warn('MySQL addWishlistItem error:', err.message);
     }
   }
 
-  const index = WISHLIST_DB.findIndex(w => w.user_id === userId && w.product_id === productId);
-  if (index >= 0) {
-    WISHLIST_DB.splice(index, 1);
-    return { action: 'REMOVED', productId };
-  } else {
-    WISHLIST_DB.push({ user_id: userId, product_id: productId });
-    return { action: 'ADDED', productId };
+  const existing = WISHLIST_DB.find(
+    w => Number(w.user_id) === numericUserId && w.product_id === product.id
+  );
+  if (existing) {
+    return { duplicate: true, items: await getUserWishlistFromDb(numericUserId) };
   }
+
+  WISHLIST_DB.push({
+    id: nextInMemoryWishlistId++,
+    user_id: numericUserId,
+    product_id: product.id,
+    created_at: new Date().toISOString()
+  });
+  return { duplicate: false, items: await getUserWishlistFromDb(numericUserId) };
+};
+
+export const removeWishlistItemFromDb = async (userId, productId) => {
+  const numericUserId = Number(userId);
+  if (!Number.isInteger(numericUserId) || numericUserId <= 0) {
+    throw new WishlistValidationError('Authenticated user is invalid.', 401, 'UNAUTHORIZED');
+  }
+
+  const normalizedProductId = typeof productId === 'string' ? productId.trim() : '';
+  if (!normalizedProductId) {
+    throw new WishlistValidationError('Product ID is required.', 400, 'INVALID_PRODUCT_ID');
+  }
+
+  if (await ensureDb()) {
+    try {
+      const [result] = await dbPool.execute(
+        `DELETE FROM wishlist WHERE user_id = ? AND product_id = ?`,
+        [numericUserId, normalizedProductId]
+      );
+      if (result.affectedRows === 0) {
+        throw new WishlistValidationError('Product is not in your wishlist.', 404, 'WISHLIST_ITEM_NOT_FOUND');
+      }
+      return await getUserWishlistFromDb(numericUserId);
+    } catch (err) {
+      if (err instanceof WishlistValidationError) throw err;
+      console.warn('MySQL removeWishlistItem error:', err.message);
+    }
+  }
+
+  const index = WISHLIST_DB.findIndex(
+    w => Number(w.user_id) === numericUserId && w.product_id === normalizedProductId
+  );
+  if (index === -1) {
+    throw new WishlistValidationError('Product is not in your wishlist.', 404, 'WISHLIST_ITEM_NOT_FOUND');
+  }
+  WISHLIST_DB.splice(index, 1);
+  return await getUserWishlistFromDb(numericUserId);
+};
+
+export const toggleWishlistItemInDb = async (userId, productId) => {
+  const numericUserId = Number(userId);
+  const current = await getUserWishlistFromDb(numericUserId);
+  const exists = current.some(item => item.id === productId);
+  if (exists) {
+    await removeWishlistItemFromDb(numericUserId, productId);
+    return { action: 'REMOVED', productId };
+  }
+  await addWishlistItemToDb(numericUserId, productId);
+  return { action: 'ADDED', productId };
 };
 
 // =======================================================

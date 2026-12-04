@@ -406,6 +406,75 @@ export const api = {
   },
 
   // -------------------------------------------------------
+  // PERSISTENT WISHLIST API METHODS
+  // -------------------------------------------------------
+  getWishlist: async (token) => {
+    try {
+      const res = await fetchWithTimeout(`${API_BASE_URL}/wishlist`, {
+        method: 'GET',
+        headers: getAuthHeaders(token)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return {
+          success: false,
+          status: res.status,
+          unauthorized: res.status === 401 || res.status === 403,
+          message: data.message || 'Failed to load wishlist.'
+        };
+      }
+      return data;
+    } catch {
+      return { success: false, offline: true, message: 'Server unreachable.' };
+    }
+  },
+
+  addWishlistItem: async (productId, token) => {
+    try {
+      const res = await fetchWithTimeout(`${API_BASE_URL}/wishlist`, {
+        method: 'POST',
+        headers: getAuthHeaders(token),
+        body: JSON.stringify({ productId })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return {
+          success: false,
+          status: res.status,
+          code: data.code,
+          unauthorized: res.status === 401 || res.status === 403,
+          message: data.message || 'Could not add item to wishlist.'
+        };
+      }
+      return data;
+    } catch {
+      return { success: false, offline: true, message: 'Cannot connect to server.' };
+    }
+  },
+
+  removeWishlistItem: async (productId, token) => {
+    try {
+      const res = await fetchWithTimeout(`${API_BASE_URL}/wishlist/${encodeURIComponent(productId)}`, {
+        method: 'DELETE',
+        headers: getAuthHeaders(token)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return {
+          success: false,
+          status: res.status,
+          code: data.code,
+          unauthorized: res.status === 401 || res.status === 403,
+          message: data.message || 'Could not remove item from wishlist.'
+        };
+      }
+      return data;
+    } catch {
+      return { success: false, offline: true, message: 'Cannot connect to server.' };
+    }
+  },
+
+  // -------------------------------------------------------
   // ADMIN AUTHORIZATION ENDPOINT
   // -------------------------------------------------------
   getAdminDashboard: async (token) => {
