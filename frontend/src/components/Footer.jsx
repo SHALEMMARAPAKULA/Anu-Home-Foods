@@ -63,7 +63,7 @@ const Footer = () => {
               </li>
               <li style={{ display: 'flex', gap: '10px', fontSize: '0.9rem', color: '#f7ebd4' }}>
                 <Phone size={18} color="var(--mustard-gold)" style={{ flexShrink: 0 }} />
-                <span>+91 98765 43210</span>
+                <span>+91 78160 41108</span>
               </li>
               <li style={{ display: 'flex', gap: '10px', fontSize: '0.9rem', color: '#f7ebd4' }}>
                 <Mail size={18} color="var(--mustard-gold)" style={{ flexShrink: 0 }} />

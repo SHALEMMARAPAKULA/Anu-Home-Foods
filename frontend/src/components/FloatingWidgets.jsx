@@ -1,8 +1,11 @@
 import React, { useState } from 'react';
-import { MessageCircle, X, Sparkles, ShoppingBag, Flame, ArrowRight, RefreshCw } from 'lucide-react';
+import { MessageCircle, X, Sparkles, ShoppingBag, Flame, ArrowRight, RefreshCw, Send } from 'lucide-react';
 import { useCart } from '../context/CartContext';
+import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { PRODUCTS } from '../data/products';
+
+const WHATSAPP_NUMBER = '917816041108';
 
 const FloatingWidgets = () => {
   // Tooltip hover states
@@ -11,6 +14,7 @@ const FloatingWidgets = () => {
 
   // WhatsApp Popup State
   const [waOpen, setWaOpen] = useState(false);
+  const [customMessage, setCustomMessage] = useState('');
   const [chatMessages, setChatMessages] = useState([
     { textKey: 'widgets.waGreeting1', sender: 'bot', time: 'Just now' },
     { textKey: 'widgets.waGreeting2', sender: 'bot', time: 'Just now' }
@@ -24,7 +28,29 @@ const FloatingWidgets = () => {
   const [recommendation, setRecommendation] = useState(null);
 
   const { addToCart } = useCart();
+  const { user } = useAuth();
   const { t, getLocalizedProduct } = useLanguage();
+
+  const buildWhatsappUrl = (extraText = '') => {
+    const userMessages = chatMessages
+      .filter(m => m.sender === 'user')
+      .map(m => (m.textKey ? t(m.textKey) : m.text))
+      .filter(Boolean);
+
+    if (extraText && extraText.trim()) {
+      userMessages.push(extraText.trim());
+    }
+
+    const header = user?.name
+      ? `Hi ANU HOME FOODS (Customer: ${user.name}${user.phone ? `, ${user.phone}` : ''}),`
+      : 'Hi ANU HOME FOODS,';
+
+    const body = userMessages.length > 0
+      ? userMessages.join('\n')
+      : 'I want to order homemade pickles!';
+
+    return `https://wa.me/${WHATSAPP_NUMBER}?text=${encodeURIComponent(`${header}\n${body}`)}`;
+  };
 
   // WhatsApp quick response handlers
   const handleQuickQuestion = (qTextKey, botReplyKey) => {
@@ -33,6 +59,21 @@ const FloatingWidgets = () => {
       { textKey: qTextKey, sender: 'user', time: 'Just now' },
       { textKey: botReplyKey, sender: 'bot', time: 'Just now' }
     ]);
+  };
+
+  const handleSendCustomMessage = (e) => {
+    e.preventDefault();
+    const trimmed = customMessage.trim();
+    if (!trimmed) return;
+
+    const url = buildWhatsappUrl(trimmed);
+    setChatMessages(prev => [
+      ...prev,
+      { text: trimmed, sender: 'user', time: 'Just now' },
+      { textKey: 'widgets.waForwardNotice', sender: 'bot', time: 'Just now' }
+    ]);
+    setCustomMessage('');
+    window.open(url, '_blank', 'noopener,noreferrer');
   };
 
   // Taste Quiz recommendation generator
@@ -248,10 +289,47 @@ const FloatingWidgets = () => {
             </button>
           </div>
 
-          {/* Direct WhatsApp Redirect */}
-          <div style={{ padding: '12px', background: '#fff', borderTop: '1px solid #eee', textAlign: 'center' }}>
+          {/* Custom Customer Message Form + Direct WhatsApp Redirect to +91 7816041108 */}
+          <form onSubmit={handleSendCustomMessage} style={{ padding: '10px 12px', background: '#fff', borderTop: '1px solid #eee', display: 'flex', gap: '8px', alignItems: 'center' }}>
+            <input
+              type="text"
+              placeholder={t('widgets.waInputPlaceholder')}
+              value={customMessage}
+              onChange={(e) => setCustomMessage(e.target.value)}
+              style={{
+                flex: 1,
+                padding: '8px 12px',
+                borderRadius: 'var(--border-radius-pill)',
+                border: '1px solid #d1d5db',
+                fontSize: '0.85rem',
+                outline: 'none'
+              }}
+            />
+            <button
+              type="submit"
+              aria-label={t('widgets.waSendBtn')}
+              title={t('widgets.waSendBtn')}
+              style={{
+                background: '#128C7E',
+                color: '#fff',
+                border: 'none',
+                borderRadius: '50%',
+                width: '36px',
+                height: '36px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+                flexShrink: 0
+              }}
+            >
+              <Send size={15} />
+            </button>
+          </form>
+
+          <div style={{ padding: '0 12px 12px 12px', background: '#fff', textAlign: 'center' }}>
             <a
-              href="https://wa.me/919876543210?text=Hi%20ANU%20HOME%20FOODS,%20I%20want%20to%20order%20homemade%20pickles!"
+              href={buildWhatsappUrl(customMessage)}
               target="_blank"
               rel="noreferrer"
               style={{
