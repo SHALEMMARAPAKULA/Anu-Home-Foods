@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Mail, Lock, AlertCircle, ArrowRight, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -15,12 +15,6 @@ const AdminLogin = () => {
   const { user, login, logout } = useAuth();
   const { t } = useLanguage();
   const navigate = useNavigate();
-
-  useEffect(() => {
-    if (isAdminUser(user)) {
-      navigate('/admin/dashboard', { replace: true });
-    }
-  }, [user, navigate]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -67,6 +61,39 @@ const AdminLogin = () => {
 
         <h1 className="auth-title">{t('admin.loginTitle')}</h1>
         <p className="auth-subtitle">{t('admin.loginSubtitle')}</p>
+
+        {user && isAdminUser(user) && (
+          <div style={{
+            background: '#f0fdf4',
+            border: '1px solid #bbf7d0',
+            color: '#166534',
+            padding: '12px',
+            borderRadius: '6px',
+            fontSize: '0.84rem',
+            marginBottom: '16px',
+            textAlign: 'left'
+          }}>
+            <div>
+              {t('admin.activeAdminNotice')} <strong>{user.email}</strong>.
+            </div>
+            <div style={{ display: 'flex', gap: '8px', marginTop: '10px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="admin-btn-sm admin-btn-success"
+                onClick={() => navigate('/admin/dashboard')}
+              >
+                {t('admin.continueDashboard')}
+              </button>
+              <button
+                type="button"
+                className="admin-btn-sm admin-btn-danger"
+                onClick={logout}
+              >
+                {t('profile.logout')}
+              </button>
+            </div>
+          </div>
+        )}
 
         {user && !isAdminUser(user) && (
           <div style={{

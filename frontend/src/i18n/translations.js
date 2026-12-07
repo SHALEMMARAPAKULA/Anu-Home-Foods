@@ -396,6 +396,8 @@ export const TRANSLATIONS = {
       notAdminError: 'Access denied. This account does not have administrator privileges.',
       customerNoticePrefix: 'Currently signed in as customer',
       customerNoticeSuffix: 'Sign in below with an Admin account to switch.',
+      activeAdminNotice: 'An active admin session is already signed in for',
+      continueDashboard: 'Continue to Dashboard →',
       backToStore: '← Back to Storefront'
     }
   },
@@ -787,6 +789,8 @@ export const TRANSLATIONS = {
       notAdminError: 'అనుమతి నిరాకరించబడింది. ఈ ఖాతాకు అడ్మినిస్ట్రేటర్ అనుమతులు లేవు.',
       customerNoticePrefix: 'ప్రస్తుతం మీరు కస్టమర్ ఖాతాతో లాగిన్ అయి ఉన్నారు:',
       customerNoticeSuffix: 'మారడానికి క్రింద అడ్మిన్ ఖాతాతో సైన్ ఇన్ చేయండి.',
+      activeAdminNotice: 'ఈ అడ్మిన్ ఖాతా ఇప్పటికే లాగిన్ అయి ఉంది:',
+      continueDashboard: 'డాష్‌బోర్డ్‌కు వెళ్ళండి →',
       backToStore: '← స్టోర్‌కు తిరిగి వెళ్ళండి'
     }
   }

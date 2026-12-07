@@ -578,23 +578,63 @@ export const api = {
   },
 
   // -------------------------------------------------------
-  // ADMIN AUTHORIZATION ENDPOINT
+  // ADMIN AUTHORIZATION & MANAGEMENT ENDPOINTS
   // -------------------------------------------------------
-  getAdminDashboard: async (token) => {
+  adminRequest: async (path, options = {}, token = null) => {
     try {
-      const res = await fetchWithTimeout(`${API_BASE_URL}/admin/dashboard`, {
-        method: 'GET',
-        headers: getAuthHeaders(token)
+      const authToken = token || localStorage.getItem('anu_foods_token');
+      const res = await fetchWithTimeout(`${API_BASE_URL}/admin${path}`, {
+        method: options.method || 'GET',
+        headers: getAuthHeaders(authToken),
+        ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {})
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        return { success: false, status: res.status, message: data.message || 'Access denied.' };
+        return {
+          success: false,
+          status: res.status,
+          code: data.code,
+          unauthorized: res.status === 401 || res.status === 403,
+          message: data.message || 'Admin request failed.'
+        };
       }
       return data;
     } catch {
-      return { success: false, message: 'Server unreachable' };
+      return { success: false, offline: true, message: 'Server unreachable' };
     }
-  }
+  },
+
+  getAdminDashboard: (token) => api.adminRequest('/dashboard', { method: 'GET' }, token),
+  getAdminProducts: (token) => api.adminRequest('/products', { method: 'GET' }, token),
+  createAdminProduct: (payload, token) => api.adminRequest('/products', { method: 'POST', body: payload }, token),
+  updateAdminProduct: (productId, payload, token) =>
+    api.adminRequest(`/products/${encodeURIComponent(productId)}`, { method: 'PUT', body: payload }, token),
+  toggleAdminProductStatus: (productId, isActive, token) =>
+    api.adminRequest(`/products/${encodeURIComponent(productId)}/status`, { method: 'PATCH', body: { is_active: Boolean(isActive) } }, token),
+  addAdminVariant: (productId, payload, token) =>
+    api.adminRequest(`/products/${encodeURIComponent(productId)}/variants`, { method: 'POST', body: payload }, token),
+  updateAdminVariant: (productId, variantId, payload, token) =>
+    api.adminRequest(`/products/${encodeURIComponent(productId)}/variants/${variantId}`, { method: 'PUT', body: payload }, token),
+
+  getAdminOrders: (token) => api.adminRequest('/orders', { method: 'GET' }, token),
+  getAdminOrderDetails: (orderId, token) =>
+    api.adminRequest(`/orders/${encodeURIComponent(orderId)}`, { method: 'GET' }, token),
+  updateAdminOrderStatus: (orderId, payload, token) =>
+    api.adminRequest(`/orders/${encodeURIComponent(orderId)}/status`, { method: 'PUT', body: payload }, token),
+
+  getAdminCustomers: (token) => api.adminRequest('/customers', { method: 'GET' }, token),
+  getAdminCustomerOrders: (userId, token) =>
+    api.adminRequest(`/customers/${userId}/orders`, { method: 'GET' }, token),
+  toggleAdminCustomerStatus: (userId, isActive, token) =>
+    api.adminRequest(`/customers/${userId}/status`, { method: 'PUT', body: { is_active: Boolean(isActive) } }, token),
+
+  getAdminPayments: (token) => api.adminRequest('/payments', { method: 'GET' }, token),
+
+  getAdminDeliveryZones: (token) => api.adminRequest('/delivery', { method: 'GET' }, token),
+  createAdminDeliveryZone: (payload, token) =>
+    api.adminRequest('/delivery', { method: 'POST', body: payload }, token),
+  updateAdminDeliveryZone: (zoneId, payload, token) =>
+    api.adminRequest(`/delivery/${zoneId}`, { method: 'PUT', body: payload }, token)
 };
 
 export default api;
