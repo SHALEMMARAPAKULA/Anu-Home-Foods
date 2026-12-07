@@ -1,70 +1,98 @@
 import {
-  ORDERS_DB,
-  CartValidationError,
-  validateOrderItemsStockAndPrice
+  OrderValidationError,
+  checkDeliveryEligibilityByPincode,
+  createOrderFromUserCartInDb,
+  getUserOrdersFromDb,
+  getUserOrderByIdFromDb,
+  cancelUserOrderInDb
 } from '../config/db.js';
 
-// Place New Pickle Order
+const handleOrderError = (res, err, fallbackMessage) => {
+  if (err instanceof OrderValidationError) {
+    return res.status(err.status).json({
+      success: false,
+      code: err.code,
+      message: err.message,
+      ...(err.availableStock !== undefined ? { availableStock: err.availableStock } : {})
+    });
+  }
+  console.error(fallbackMessage, err);
+  return res.status(500).json({ success: false, message: fallbackMessage });
+};
+
+// POST /api/orders - Create secure transactional order from authenticated user's cart
 export const placeOrder = async (req, res) => {
   try {
-    const { customer, items, couponCode } = req.body || {};
+    // Never trust userId, subtotal, price, discountAmount, or total_amount from frontend
+    const userId = req.user.id;
+    const { customer, paymentMethod, couponCode, idempotencyKey } = req.body || {};
+    const headerIdempotency = req.headers['x-idempotency-key'];
 
-    if (!customer || !Array.isArray(items) || items.length === 0) {
-      return res.status(400).json({ success: false, message: 'Invalid order payload' });
-    }
+    const { duplicate, order } = await createOrderFromUserCartInDb(userId, {
+      customer: customer || {},
+      paymentMethod: paymentMethod || customer?.paymentMethod || 'COD',
+      couponCode,
+      idempotencyKey: headerIdempotency || idempotencyKey || null
+    });
 
-    // Re-check stock and compute authoritative prices from database/catalog
-    const { items: validatedItems, subtotal } = await validateOrderItemsStockAndPrice(items);
-
-    const normalizedCoupon = typeof couponCode === 'string' ? couponCode.trim().toUpperCase() : '';
-    const discountAmount = normalizedCoupon === 'ANU10' ? Math.round(subtotal * 0.1) : 0;
-    const afterDiscount = subtotal - discountAmount;
-    const shippingFee = afterDiscount >= 500 || afterDiscount === 0 ? 0 : 50;
-    const totalAmount = Number((afterDiscount + shippingFee).toFixed(2));
-
-    const orderId = `AHF-${Math.floor(100000 + Math.random() * 900000)}`;
-    const newOrder = {
-      orderId,
-      customer,
-      items: validatedItems,
-      subtotal,
-      discountAmount,
-      shippingFee,
-      total_amount: totalAmount,
-      status: 'Placed',
-      createdAt: new Date().toISOString()
-    };
-
-    ORDERS_DB.push(newOrder);
-
-    return res.status(201).json({
+    return res.status(duplicate ? 200 : 201).json({
       success: true,
-      message: 'Order placed successfully!',
-      orderId,
-      data: newOrder
+      duplicate,
+      message: duplicate
+        ? 'Order already placed for this checkout request.'
+        : 'Order placed successfully! Fresh pickles are being prepared.',
+      orderId: order.order_id,
+      data: order
     });
   } catch (err) {
-    if (err instanceof CartValidationError) {
-      return res.status(err.status).json({
-        success: false,
-        code: err.code,
-        message: err.message,
-        ...(err.availableStock !== undefined ? { availableStock: err.availableStock } : {})
-      });
-    }
-    console.error('placeOrder Error:', err);
-    return res.status(500).json({ success: false, message: 'Failed to place order.' });
+    return handleOrderError(res, err, 'Failed to place order.');
   }
 };
 
-// Get Order Details by Order ID
-export const getOrderById = (req, res) => {
-  const { orderId } = req.params;
-  const order = ORDERS_DB.find(o => o.orderId === orderId);
-
-  if (!order) {
-    return res.status(404).json({ success: false, message: 'Order not found' });
+// GET /api/orders - List only the authenticated customer's orders
+export const getMyOrders = async (req, res) => {
+  try {
+    const orders = await getUserOrdersFromDb(req.user.id);
+    return res.json({
+      success: true,
+      count: orders.length,
+      data: orders
+    });
+  } catch (err) {
+    return handleOrderError(res, err, 'Failed to fetch orders.');
   }
+};
 
-  res.json({ success: true, data: order });
+// GET /api/orders/:orderId - View single order details (ownership enforced)
+export const getOrderById = async (req, res) => {
+  try {
+    const order = await getUserOrderByIdFromDb(req.user.id, req.params.orderId, req.user.role);
+    return res.json({ success: true, data: order });
+  } catch (err) {
+    return handleOrderError(res, err, 'Failed to fetch order details.');
+  }
+};
+
+// POST /api/orders/:orderId/cancel - Cancel order where allowed and restore stock
+export const cancelOrder = async (req, res) => {
+  try {
+    const order = await cancelUserOrderInDb(req.user.id, req.params.orderId, req.user.role);
+    return res.json({
+      success: true,
+      message: 'Order cancelled successfully.',
+      data: order
+    });
+  } catch (err) {
+    return handleOrderError(res, err, 'Failed to cancel order.');
+  }
+};
+
+// GET /api/orders/delivery-eligibility/:pincode - Check delivery coverage and fee
+export const checkDeliveryEligibility = async (req, res) => {
+  try {
+    const zone = await checkDeliveryEligibilityByPincode(req.params.pincode);
+    return res.json({ success: true, data: zone });
+  } catch (err) {
+    return handleOrderError(res, err, 'Failed to check delivery eligibility.');
+  }
 };

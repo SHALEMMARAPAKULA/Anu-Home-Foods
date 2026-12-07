@@ -108,12 +108,16 @@ export const api = {
     return { success: true, data: CATEGORIES };
   },
 
-  placeOrder: async (orderData) => {
+  placeOrder: async (orderData, token = null, idempotencyKey = null) => {
     try {
-      const token = localStorage.getItem('anu_foods_token');
+      const authToken = token || localStorage.getItem('anu_foods_token');
+      const headers = getAuthHeaders(authToken);
+      if (idempotencyKey) {
+        headers['X-Idempotency-Key'] = idempotencyKey;
+      }
       const res = await fetchWithTimeout(`${API_BASE_URL}/orders`, {
         method: 'POST',
-        headers: getAuthHeaders(token),
+        headers,
         body: JSON.stringify(orderData)
       });
       const data = await res.json().catch(() => ({}));
@@ -122,17 +126,105 @@ export const api = {
           success: false,
           status: res.status,
           code: data.code,
+          unauthorized: res.status === 401 || res.status === 403,
           message: data.message || 'Order could not be placed.'
         };
       }
       return data;
     } catch {
-      // Fall back to local order confirmation when API is unreachable
       return {
-        success: true,
-        orderId: 'AHF-' + Math.floor(100000 + Math.random() * 900000),
-        message: 'Order placed successfully! Fresh pickles are being prepared.'
+        success: false,
+        offline: true,
+        message: 'Cannot connect to server. Please check backend connection.'
       };
+    }
+  },
+
+  checkDeliveryEligibility: async (pincode, token = null) => {
+    try {
+      const authToken = token || localStorage.getItem('anu_foods_token');
+      const res = await fetchWithTimeout(`${API_BASE_URL}/orders/delivery-eligibility/${encodeURIComponent(pincode)}`, {
+        method: 'GET',
+        headers: getAuthHeaders(authToken)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return {
+          success: false,
+          status: res.status,
+          code: data.code,
+          message: data.message || 'Delivery not available for this pincode.'
+        };
+      }
+      return data;
+    } catch {
+      return { success: false, offline: true, message: 'Cannot verify delivery zone.' };
+    }
+  },
+
+  getOrders: async (token = null) => {
+    try {
+      const authToken = token || localStorage.getItem('anu_foods_token');
+      const res = await fetchWithTimeout(`${API_BASE_URL}/orders`, {
+        method: 'GET',
+        headers: getAuthHeaders(authToken)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return {
+          success: false,
+          status: res.status,
+          unauthorized: res.status === 401 || res.status === 403,
+          message: data.message || 'Failed to load your orders.'
+        };
+      }
+      return data;
+    } catch {
+      return { success: false, offline: true, message: 'Cannot connect to server.' };
+    }
+  },
+
+  getOrderById: async (orderId, token = null) => {
+    try {
+      const authToken = token || localStorage.getItem('anu_foods_token');
+      const res = await fetchWithTimeout(`${API_BASE_URL}/orders/${encodeURIComponent(orderId)}`, {
+        method: 'GET',
+        headers: getAuthHeaders(authToken)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return {
+          success: false,
+          status: res.status,
+          unauthorized: res.status === 401 || res.status === 403,
+          message: data.message || 'Failed to load order details.'
+        };
+      }
+      return data;
+    } catch {
+      return { success: false, offline: true, message: 'Cannot connect to server.' };
+    }
+  },
+
+  cancelOrder: async (orderId, token = null) => {
+    try {
+      const authToken = token || localStorage.getItem('anu_foods_token');
+      const res = await fetchWithTimeout(`${API_BASE_URL}/orders/${encodeURIComponent(orderId)}/cancel`, {
+        method: 'POST',
+        headers: getAuthHeaders(authToken)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return {
+          success: false,
+          status: res.status,
+          code: data.code,
+          message: data.message || 'Could not cancel order.'
+        };
+      }
+      return data;
+    } catch {
+      return { success: false, offline: true, message: 'Cannot connect to server.' };
     }
   },
 

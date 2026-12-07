@@ -9,6 +9,7 @@ import { requireAdmin } from '../middleware/adminMiddleware.js';
 import {
   getAdminDashboard,
   getAdminOrders,
+  updateAdminOrderStatus,
   getAdminUsers,
   createAdminProduct
 } from '../controllers/adminController.js';
@@ -20,6 +21,7 @@ router.use(authenticateUser, requireAdmin);
 
 router.get('/dashboard', getAdminDashboard);
 router.get('/orders', getAdminOrders);
+router.put('/orders/:orderId/status', updateAdminOrderStatus);
 router.get('/users', getAdminUsers);
 router.post('/products', createAdminProduct);
 

@@ -7,8 +7,10 @@ import {
   PRODUCTS_DB,
   USERS_DB,
   ORDERS_DB,
+  OrderValidationError,
   getAllOrdersFromDb,
-  getAllUsersFromDb
+  getAllUsersFromDb,
+  adminUpdateOrderStatusInDb
 } from '../config/db.js';
 
 export const getAdminDashboard = async (req, res) => {
@@ -50,6 +52,36 @@ export const getAdminOrders = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'Failed to load orders.'
+    });
+  }
+};
+
+export const updateAdminOrderStatus = async (req, res) => {
+  try {
+    const { orderId } = req.params;
+    const { orderStatus, paymentStatus, estimatedDelivery } = req.body || {};
+    const updatedOrder = await adminUpdateOrderStatusInDb(orderId, {
+      orderStatus,
+      paymentStatus,
+      estimatedDelivery
+    });
+    return res.json({
+      success: true,
+      message: 'Order status updated successfully.',
+      data: updatedOrder
+    });
+  } catch (err) {
+    if (err instanceof OrderValidationError) {
+      return res.status(err.status).json({
+        success: false,
+        code: err.code,
+        message: err.message
+      });
+    }
+    console.error('updateAdminOrderStatus Error:', err.message);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to update order status.'
     });
   }
 };
