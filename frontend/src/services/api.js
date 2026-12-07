@@ -6,7 +6,7 @@
 import { PRODUCTS, CATEGORIES } from '../data/products';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '/api';
-const REQUEST_TIMEOUT_MS = 4000;
+const REQUEST_TIMEOUT_MS = 15000;
 
 const fetchWithTimeout = async (url, options = {}, timeoutMs = REQUEST_TIMEOUT_MS) => {
   const controller = new AbortController();
@@ -115,11 +115,15 @@ export const api = {
       if (idempotencyKey) {
         headers['X-Idempotency-Key'] = idempotencyKey;
       }
-      const res = await fetchWithTimeout(`${API_BASE_URL}/orders`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(orderData)
-      });
+      const res = await fetchWithTimeout(
+        `${API_BASE_URL}/orders`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(orderData)
+        },
+        20000
+      );
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         return {
@@ -131,7 +135,14 @@ export const api = {
         };
       }
       return data;
-    } catch {
+    } catch (err) {
+      if (err?.name === 'AbortError') {
+        return {
+          success: false,
+          timeout: true,
+          message: 'Checkout request timed out. Please check My Orders before trying again.'
+        };
+      }
       return {
         success: false,
         offline: true,

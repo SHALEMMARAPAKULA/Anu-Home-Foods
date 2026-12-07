@@ -283,6 +283,15 @@ const syncCatalogToDb = async (conn) => {
   if (catalogSyncedToDb) return;
   catalogSyncedToDb = true;
   try {
+    // Fast check: skip 32 round-trip inserts on serverless cold starts when catalog is already synced
+    const [existingFish] = await conn.execute(
+      `SELECT id FROM product_variants WHERE product_id = 'spicy-fish-pickle' LIMIT 1`
+    );
+    const [[{ cnt }]] = await conn.execute(`SELECT COUNT(*) AS cnt FROM products`);
+    if (cnt >= PRODUCTS_DB.length && existingFish.length > 0) {
+      return;
+    }
+
     for (const p of PRODUCTS_DB) {
       await conn.execute(
         `INSERT IGNORE INTO products
@@ -375,36 +384,40 @@ const initDbPool = async () => {
     lastLoggedReason = null;
     console.log('✅ MySQL Database Connected successfully');
 
-    if (!cartSchemaChecked) {
+    if (!cartSchemaChecked || !orderSchemaChecked) {
       cartSchemaChecked = true;
-      try {
-        await conn.execute(`ALTER TABLE cart_items ADD COLUMN selected_weight VARCHAR(20) DEFAULT '500g'`);
-      } catch {
-        // column may already exist
-      }
-    }
-    if (!orderSchemaChecked) {
       orderSchemaChecked = true;
       try {
-        await conn.execute(
-          `ALTER TABLE orders MODIFY COLUMN order_status ENUM('PENDING_APPROVAL', 'PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED') DEFAULT 'PENDING_APPROVAL'`
+        // Fast metadata check via INFORMATION_SCHEMA so warm/existing schemas avoid 5+ cold-start ALTER queries
+        const [cols] = await conn.execute(
+          `SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE
+           FROM INFORMATION_SCHEMA.COLUMNS
+           WHERE TABLE_SCHEMA = DATABASE()
+             AND ((TABLE_NAME = 'cart_items' AND COLUMN_NAME = 'selected_weight')
+               OR (TABLE_NAME = 'orders' AND COLUMN_NAME IN ('order_status', 'idempotency_key')))`
         );
-        await conn.execute(`UPDATE orders SET order_status = 'PENDING_APPROVAL' WHERE order_status = 'PLACED'`);
-        await conn.execute(
-          `ALTER TABLE orders MODIFY COLUMN order_status ENUM('PENDING_APPROVAL', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED') DEFAULT 'PENDING_APPROVAL'`
-        );
+        const hasCartWeight = cols.some(c => c.TABLE_NAME === 'cart_items' && c.COLUMN_NAME === 'selected_weight');
+        const orderStatusCol = cols.find(c => c.TABLE_NAME === 'orders' && c.COLUMN_NAME === 'order_status');
+        const hasIdemCol = cols.some(c => c.TABLE_NAME === 'orders' && c.COLUMN_NAME === 'idempotency_key');
+
+        if (!hasCartWeight) {
+          await conn.execute(`ALTER TABLE cart_items ADD COLUMN selected_weight VARCHAR(20) DEFAULT '500g'`).catch(() => {});
+        }
+        if (orderStatusCol && !String(orderStatusCol.COLUMN_TYPE || '').includes('PENDING_APPROVAL')) {
+          await conn.execute(
+            `ALTER TABLE orders MODIFY COLUMN order_status ENUM('PENDING_APPROVAL', 'PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED') DEFAULT 'PENDING_APPROVAL'`
+          ).catch(() => {});
+          await conn.execute(`UPDATE orders SET order_status = 'PENDING_APPROVAL' WHERE order_status = 'PLACED'`).catch(() => {});
+          await conn.execute(
+            `ALTER TABLE orders MODIFY COLUMN order_status ENUM('PENDING_APPROVAL', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED') DEFAULT 'PENDING_APPROVAL'`
+          ).catch(() => {});
+        }
+        if (!hasIdemCol) {
+          await conn.execute(`ALTER TABLE orders ADD COLUMN idempotency_key VARCHAR(120) DEFAULT NULL`).catch(() => {});
+          await conn.execute(`ALTER TABLE orders ADD UNIQUE KEY unique_user_idempotency (user_id, idempotency_key)`).catch(() => {});
+        }
       } catch {
-        // enum may already match
-      }
-      try {
-        await conn.execute(`ALTER TABLE orders ADD COLUMN idempotency_key VARCHAR(120) DEFAULT NULL`);
-      } catch {
-        // column may already exist
-      }
-      try {
-        await conn.execute(`ALTER TABLE orders ADD UNIQUE KEY unique_user_idempotency (user_id, idempotency_key)`);
-      } catch {
-        // unique index may already exist
+        // schema migration check already completed or handled manually
       }
     }
     await syncCatalogToDb(conn);
