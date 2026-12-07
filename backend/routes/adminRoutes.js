@@ -8,10 +8,22 @@ import { authenticateUser } from '../middleware/authMiddleware.js';
 import { requireAdmin } from '../middleware/adminMiddleware.js';
 import {
   getAdminDashboard,
+  getAdminProducts,
+  createAdminProduct,
+  updateAdminProduct,
+  toggleAdminProductStatus,
+  addAdminVariant,
+  updateAdminVariant,
   getAdminOrders,
+  getAdminOrderDetails,
   updateAdminOrderStatus,
   getAdminUsers,
-  createAdminProduct
+  getAdminCustomerOrders,
+  toggleAdminCustomerStatus,
+  getAdminPayments,
+  getAdminDeliveryZones,
+  createAdminDeliveryZone,
+  updateAdminDeliveryZone
 } from '../controllers/adminController.js';
 
 const router = express.Router();
@@ -20,9 +32,30 @@ const router = express.Router();
 router.use(authenticateUser, requireAdmin);
 
 router.get('/dashboard', getAdminDashboard);
-router.get('/orders', getAdminOrders);
-router.put('/orders/:orderId/status', updateAdminOrderStatus);
-router.get('/users', getAdminUsers);
+
+// Product & variant management
+router.get('/products', getAdminProducts);
 router.post('/products', createAdminProduct);
+router.put('/products/:productId', updateAdminProduct);
+router.patch('/products/:productId/status', toggleAdminProductStatus);
+router.post('/products/:productId/variants', addAdminVariant);
+router.put('/products/:productId/variants/:variantId', updateAdminVariant);
+
+// Order management
+router.get('/orders', getAdminOrders);
+router.get('/orders/:orderId', getAdminOrderDetails);
+router.put('/orders/:orderId/status', updateAdminOrderStatus);
+
+// Customer management (alias /users and /customers)
+router.get('/users', getAdminUsers);
+router.get('/customers', getAdminUsers);
+router.get('/customers/:userId/orders', getAdminCustomerOrders);
+router.put('/customers/:userId/status', toggleAdminCustomerStatus);
+
+// Payments & delivery zone management
+router.get('/payments', getAdminPayments);
+router.get('/delivery', getAdminDeliveryZones);
+router.post('/delivery', createAdminDeliveryZone);
+router.put('/delivery/:zoneId', updateAdminDeliveryZone);
 
 export default router;

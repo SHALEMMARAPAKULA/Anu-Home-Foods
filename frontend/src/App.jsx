@@ -20,6 +20,11 @@ import About from './pages/About';
 import Contact from './pages/Contact';
 import AdminDashboard from './pages/AdminDashboard';
 import AdminLogin from './pages/AdminLogin';
+import AdminProducts from './pages/AdminProducts';
+import AdminOrders from './pages/AdminOrders';
+import AdminCustomers from './pages/AdminCustomers';
+import AdminPayments from './pages/AdminPayments';
+import AdminDelivery from './pages/AdminDelivery';
 
 import { AuthProvider } from './context/AuthContext';
 import { CartProvider } from './context/CartContext';
@@ -37,6 +42,7 @@ import './styles/checkout.css';
 import './styles/auth.css';
 import './styles/about.css';
 import './styles/footer.css';
+import './styles/admin.css';
 import './styles/responsive.css';
 
 // Reusable MainLayout Wrapper
@@ -92,6 +98,31 @@ function App() {
                   <Route path="/admin/dashboard" element={
                     <AdminProtectedRoute>
                       <AdminDashboard />
+                    </AdminProtectedRoute>
+                  } />
+                  <Route path="/admin/products" element={
+                    <AdminProtectedRoute>
+                      <AdminProducts />
+                    </AdminProtectedRoute>
+                  } />
+                  <Route path="/admin/orders" element={
+                    <AdminProtectedRoute>
+                      <AdminOrders />
+                    </AdminProtectedRoute>
+                  } />
+                  <Route path="/admin/customers" element={
+                    <AdminProtectedRoute>
+                      <AdminCustomers />
+                    </AdminProtectedRoute>
+                  } />
+                  <Route path="/admin/payments" element={
+                    <AdminProtectedRoute>
+                      <AdminPayments />
+                    </AdminProtectedRoute>
+                  } />
+                  <Route path="/admin/delivery" element={
+                    <AdminProtectedRoute>
+                      <AdminDelivery />
                     </AdminProtectedRoute>
                   } />
                 </Routes>

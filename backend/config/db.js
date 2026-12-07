@@ -256,12 +256,12 @@ export const CARTS_DB = [];
 export const WISHLIST_DB = [];
 export const NOTIFICATIONS_DB = [];
 export const DELIVERY_ZONES_DB = [
-  { zone_name: 'Vijayawada Central', pincode: '520001', delivery_fee: 0.00, estimated_hours: 24, bulk_free_delivery_threshold: 500.00, is_active: true },
-  { zone_name: 'Guntur Urban', pincode: '522002', delivery_fee: 40.00, estimated_hours: 24, bulk_free_delivery_threshold: 500.00, is_active: true },
-  { zone_name: 'Narasaraopet Local', pincode: '522439', delivery_fee: 50.00, estimated_hours: 48, bulk_free_delivery_threshold: 500.00, is_active: true },
-  { zone_name: 'Visakhapatnam Metro', pincode: '530001', delivery_fee: 50.00, estimated_hours: 48, bulk_free_delivery_threshold: 500.00, is_active: true },
-  { zone_name: 'Hyderabad Metro', pincode: '500001', delivery_fee: 50.00, estimated_hours: 48, bulk_free_delivery_threshold: 500.00, is_active: true },
-  { zone_name: 'Tirupati Temple Zone', pincode: '517501', delivery_fee: 60.00, estimated_hours: 72, bulk_free_delivery_threshold: 600.00, is_active: true }
+  { id: 1, zone_name: 'Vijayawada Central', pincode: '520001', delivery_fee: 0.00, estimated_hours: 24, bulk_free_delivery_threshold: 500.00, is_active: true },
+  { id: 2, zone_name: 'Guntur Urban', pincode: '522002', delivery_fee: 40.00, estimated_hours: 24, bulk_free_delivery_threshold: 500.00, is_active: true },
+  { id: 3, zone_name: 'Narasaraopet Local', pincode: '522439', delivery_fee: 50.00, estimated_hours: 48, bulk_free_delivery_threshold: 500.00, is_active: true },
+  { id: 4, zone_name: 'Visakhapatnam Metro', pincode: '530001', delivery_fee: 50.00, estimated_hours: 48, bulk_free_delivery_threshold: 500.00, is_active: true },
+  { id: 5, zone_name: 'Hyderabad Metro', pincode: '500001', delivery_fee: 50.00, estimated_hours: 48, bulk_free_delivery_threshold: 500.00, is_active: true },
+  { id: 6, zone_name: 'Tirupati Temple Zone', pincode: '517501', delivery_fee: 60.00, estimated_hours: 72, bulk_free_delivery_threshold: 600.00, is_active: true }
 ];
 
 // Optional test hook to simulate database failure mid-transaction
@@ -603,13 +603,52 @@ export const getAllUsersFromDb = async () => {
 // =======================================================
 // 2. Products & Variants Repository
 // =======================================================
-export const getAllProductsFromDb = async () => {
+const mapDbProductWithVariants = (dbRow, base, variants = []) => {
+  const weightPrices = { ...(base?.weightPrices || {}) };
+  for (const v of variants) {
+    weightPrices[v.variant_name] = Number(v.price);
+  }
+  const default500 = variants.find(v => String(v.variant_name).toLowerCase() === '500g') || variants[0];
+  return {
+    ...(base || {}),
+    id: dbRow.id,
+    name: dbRow.name || base?.name,
+    category: dbRow.category || base?.category || 'veg-pickles',
+    categoryName: base?.categoryName || (dbRow.category === 'non-veg-pickles' ? 'Non-Veg Pickles' : 'Veg Pickles'),
+    subcategory: base?.subcategory || 'traditional-pickles',
+    price: default500 ? Number(default500.price) : Number(dbRow.base_price ?? base?.price ?? 0),
+    oldPrice: dbRow.old_price !== null && dbRow.old_price !== undefined ? Number(dbRow.old_price) : (base?.oldPrice ?? null),
+    discount: dbRow.discount !== undefined ? dbRow.discount : (base?.discount ?? null),
+    rating: dbRow.rating !== undefined && dbRow.rating !== null ? Number(dbRow.rating) : (base?.rating ?? 5.0),
+    reviewsCount: dbRow.reviews_count !== undefined && dbRow.reviews_count !== null ? Number(dbRow.reviews_count) : (base?.reviewsCount ?? 0),
+    image: dbRow.image_url || base?.image || '/images/mango_pickle.png',
+    weights: variants.length > 0 ? variants.map(v => v.variant_name) : (base?.weights || ['250g', '500g', '1kg']),
+    weightPrices,
+    isVeg: dbRow.is_veg !== undefined ? Boolean(Number(dbRow.is_veg)) : (base?.isVeg ?? true),
+    isBestSeller: dbRow.is_bestseller !== undefined ? Boolean(Number(dbRow.is_bestseller)) : (base?.isBestSeller ?? false),
+    is_active: dbRow.is_active !== undefined ? Boolean(Number(dbRow.is_active)) : (base?.is_active !== false),
+    stock: default500 ? Number(default500.stock_quantity) : Number(base?.stock ?? 0),
+    shortDescription: dbRow.short_description ?? base?.shortDescription ?? '',
+    description: dbRow.description ?? base?.description ?? '',
+    ingredients: dbRow.ingredients ?? base?.ingredients ?? '',
+    storageInstructions: dbRow.storage_info ?? base?.storageInstructions ?? '',
+    shippingInfo: dbRow.shipping_info ?? base?.shippingInfo ?? '',
+    variants
+  };
+};
+
+export const getAllProductsFromDb = async ({ includeInactive = false } = {}) => {
   if (await ensureDb()) {
     try {
-      const [dbProducts] = await dbPool.execute(`SELECT * FROM products WHERE is_active = TRUE`);
-      const [dbVariants] = await dbPool.execute(
-        `SELECT id, product_id, variant_name, price, stock_quantity, is_active FROM product_variants WHERE is_active = TRUE ORDER BY id ASC`
-      );
+      const productQuery = includeInactive
+        ? `SELECT * FROM products ORDER BY created_at DESC, id ASC`
+        : `SELECT * FROM products WHERE is_active = TRUE`;
+      const variantQuery = includeInactive
+        ? `SELECT id, product_id, variant_name, price, stock_quantity, sku, is_active FROM product_variants ORDER BY id ASC`
+        : `SELECT id, product_id, variant_name, price, stock_quantity, sku, is_active FROM product_variants WHERE is_active = TRUE ORDER BY id ASC`;
+
+      const [dbProducts] = await dbPool.execute(productQuery);
+      const [dbVariants] = await dbPool.execute(variantQuery);
 
       const variantsByProduct = new Map();
       for (const v of dbVariants) {
@@ -620,36 +659,31 @@ export const getAllProductsFromDb = async () => {
           variant_name: v.variant_name,
           price: Number(v.price),
           stock_quantity: Number(v.stock_quantity ?? 0),
+          sku: v.sku || null,
           is_active: Boolean(Number(v.is_active))
         });
         variantsByProduct.set(v.product_id, list);
       }
 
+      const baseMap = new Map(PRODUCTS_DB.map(p => [p.id, p]));
       const dbProductMap = new Map(dbProducts.map(p => [p.id, p]));
       const merged = [];
+      const seenIds = new Set();
 
+      // Keep canonical catalog order first, then append newly created admin products
       for (const base of PRODUCTS_DB) {
         const dbRow = dbProductMap.get(base.id);
         if (!dbRow) continue;
-        const variants = variantsByProduct.get(base.id) || [];
-        const weightPrices = { ...(base.weightPrices || {}) };
-        for (const v of variants) {
-          weightPrices[v.variant_name] = v.price;
-        }
-        const default500 = variants.find(v => String(v.variant_name).toLowerCase() === '500g');
-        merged.push({
-          ...base,
-          name: dbRow.name || base.name,
-          price: default500 ? default500.price : Number(dbRow.base_price ?? base.price),
-          oldPrice: dbRow.old_price !== null && dbRow.old_price !== undefined ? Number(dbRow.old_price) : base.oldPrice,
-          weights: variants.length > 0 ? variants.map(v => v.variant_name) : base.weights,
-          weightPrices,
-          stock: default500 ? default500.stock_quantity : base.stock,
-          variants
-        });
+        seenIds.add(base.id);
+        merged.push(mapDbProductWithVariants(dbRow, base, variantsByProduct.get(base.id) || []));
       }
 
-      if (merged.length > 0) {
+      for (const dbRow of dbProducts) {
+        if (seenIds.has(dbRow.id)) continue;
+        merged.push(mapDbProductWithVariants(dbRow, baseMap.get(dbRow.id), variantsByProduct.get(dbRow.id) || []));
+      }
+
+      if (merged.length > 0 || includeInactive) {
         return merged;
       }
     } catch (err) {
@@ -658,9 +692,10 @@ export const getAllProductsFromDb = async () => {
   }
 
   return PRODUCTS_DB
-    .filter(p => p.is_active !== false)
+    .filter(p => includeInactive || p.is_active !== false)
     .map(p => ({
       ...p,
+      is_active: p.is_active !== false,
       variants: getInMemoryVariantsForProduct(p)
     }));
 };
@@ -2365,32 +2400,71 @@ export const adminUpdateOrderStatusInDb = async (orderId, { orderStatus = null, 
   }
 
   if (await ensureDb()) {
+    const conn = await dbPool.getConnection();
     try {
-      const [existingRows] = await dbPool.execute(`SELECT * FROM orders WHERE order_id = ?`, [normalizedOrderId]);
+      await conn.beginTransaction();
+      const [existingRows] = await conn.execute(`SELECT * FROM orders WHERE order_id = ? FOR UPDATE`, [normalizedOrderId]);
       if (existingRows.length === 0) {
         throw new OrderValidationError('Order not found.', 404, 'ORDER_NOT_FOUND');
       }
       const current = existingRows[0];
       const nextOrderStatus = orderStatus || current.order_status;
-      const nextPaymentStatus = paymentStatus || current.payment_status;
+      let nextPaymentStatus = paymentStatus || current.payment_status;
       const nextEstimated = estimatedDelivery || current.estimated_delivery;
 
-      await dbPool.execute(
+      const [items] = await conn.execute(`SELECT * FROM order_items WHERE order_id = ?`, [normalizedOrderId]);
+
+      // Restore variant stock if admin transitions a non-cancelled order to CANCELLED
+      if (current.order_status !== 'CANCELLED' && nextOrderStatus === 'CANCELLED') {
+        for (const item of items) {
+          if (item.variant_id) {
+            await conn.execute(
+              `UPDATE product_variants SET stock_quantity = stock_quantity + ? WHERE id = ?`,
+              [Number(item.quantity), Number(item.variant_id)]
+            );
+          }
+        }
+        if (!paymentStatus && nextPaymentStatus === 'SUCCESS') {
+          nextPaymentStatus = 'REFUNDED';
+        }
+      }
+
+      await conn.execute(
         `UPDATE orders SET order_status = ?, payment_status = ?, estimated_delivery = ? WHERE order_id = ?`,
         [nextOrderStatus, nextPaymentStatus, nextEstimated, normalizedOrderId]
       );
+      await conn.commit();
+
       const [updatedRows] = await dbPool.execute(`SELECT * FROM orders WHERE order_id = ?`, [normalizedOrderId]);
-      const [items] = await dbPool.execute(`SELECT * FROM order_items WHERE order_id = ?`, [normalizedOrderId]);
       return formatOrderRecord(updatedRows[0], items);
     } catch (err) {
+      await conn.rollback().catch(() => {});
       if (err instanceof OrderValidationError) throw err;
       console.warn('MySQL adminUpdateOrderStatus error:', err.message);
+    } finally {
+      conn.release();
     }
   }
 
   const order = ORDERS_DB.find(o => (o.order_id || o.orderId) === normalizedOrderId);
   if (!order) {
     throw new OrderValidationError('Order not found.', 404, 'ORDER_NOT_FOUND');
+  }
+  const prevStatus = order.order_status;
+  if (prevStatus !== 'CANCELLED' && orderStatus === 'CANCELLED') {
+    for (const item of order.items || []) {
+      const p = PRODUCTS_DB.find(prod => prod.id === (item.product_id || item.productId));
+      if (p) {
+        if (p.variantStock && p.variantStock[item.weight] !== undefined) {
+          p.variantStock[item.weight] += Number(item.quantity);
+        } else {
+          p.stock = Number(p.stock ?? 0) + Number(item.quantity);
+        }
+      }
+    }
+    if (!paymentStatus && order.payment_status === 'SUCCESS') {
+      order.payment_status = 'REFUNDED';
+    }
   }
   if (orderStatus) order.order_status = orderStatus;
   if (paymentStatus) order.payment_status = paymentStatus;
@@ -2523,23 +2597,62 @@ export const updateOrderStatusInDb = async (orderId, orderStatus, estimatedDeliv
 export const getAllOrdersFromDb = async () => {
   if (await ensureDb()) {
     try {
-      const [orders] = await dbPool.execute(`SELECT * FROM orders ORDER BY created_at DESC`);
-      for (const order of orders) {
-        const [items] = await dbPool.execute(`SELECT * FROM order_items WHERE order_id = ?`, [order.order_id]);
-        order.items = items;
-        const [payments] = await dbPool.execute(`SELECT * FROM payments WHERE order_id = ? ORDER BY id DESC LIMIT 1`, [order.order_id]);
-        if (payments.length > 0) {
-          order.payment = payments[0];
+      const [orders] = await dbPool.execute(`SELECT * FROM orders ORDER BY created_at DESC, id DESC`);
+      const [allItems] = await dbPool.execute(`SELECT * FROM order_items ORDER BY id ASC`);
+      const [allPayments] = await dbPool.execute(
+        `SELECT id, order_id, user_id, gateway, gateway_order_id, gateway_payment_id, amount, currency, payment_method, status, signature_verified, failure_reason, created_at
+         FROM payments ORDER BY id DESC`
+      );
+
+      const itemsByOrder = new Map();
+      for (const item of allItems) {
+        const list = itemsByOrder.get(item.order_id) || [];
+        list.push(item);
+        itemsByOrder.set(item.order_id, list);
+      }
+
+      const paymentByOrder = new Map();
+      for (const p of allPayments) {
+        if (!paymentByOrder.has(p.order_id)) {
+          paymentByOrder.set(p.order_id, {
+            id: p.id,
+            gateway: p.gateway,
+            gateway_order_id: p.gateway_order_id,
+            gateway_payment_id: p.gateway_payment_id,
+            amount: Number(p.amount),
+            currency: p.currency,
+            status: p.status,
+            signature_verified: Boolean(Number(p.signature_verified)),
+            created_at: p.created_at
+          });
         }
       }
-      return orders;
+
+      return orders.map(order => ({
+        ...formatOrderRecord(order, itemsByOrder.get(order.order_id) || []),
+        payment: paymentByOrder.get(order.order_id) || null
+      }));
     } catch (err) {
       console.warn('MySQL getAllOrders error:', err.message);
     }
   }
-  return ORDERS_DB.map(o => {
-    const payment = PAYMENTS_DB.find(p => p.order_id === (o.order_id || o.orderId));
-    return { ...o, payment };
+  return ORDERS_DB.slice().reverse().map(o => {
+    const rawPay = PAYMENTS_DB.find(p => p.order_id === (o.order_id || o.orderId));
+    const safePayment = rawPay ? {
+      id: rawPay.id || null,
+      gateway: rawPay.gateway || 'RAZORPAY',
+      gateway_order_id: rawPay.gateway_order_id || null,
+      gateway_payment_id: rawPay.gateway_payment_id || null,
+      amount: Number(rawPay.amount ?? o.total_amount ?? 0),
+      currency: rawPay.currency || 'INR',
+      status: rawPay.status || o.payment_status,
+      signature_verified: Boolean(rawPay.signature_verified),
+      created_at: rawPay.created_at || o.created_at
+    } : null;
+    return {
+      ...formatOrderRecord(o, o.items),
+      payment: safePayment
+    };
   });
 };
 
@@ -2643,4 +2756,715 @@ export const createNotificationInDb = async (notificationData) => {
   }
   NOTIFICATIONS_DB.push(notificationData);
   return notificationData;
+};
+
+// =======================================================
+// 9. Admin Dashboard & Store Management Repository
+// =======================================================
+export class AdminValidationError extends Error {
+  constructor(message, status = 400, code = 'ADMIN_VALIDATION_ERROR') {
+    super(message);
+    this.name = 'AdminValidationError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+const slugifyProductId = (name) => {
+  const base = String(name || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 42);
+  return base || `pickle-${Date.now()}`;
+};
+
+export const getAdminDashboardStatsFromDb = async () => {
+  const [products, orders, users] = await Promise.all([
+    getAllProductsFromDb({ includeInactive: true }),
+    getAllOrdersFromDb(),
+    getAllUsersFromDb()
+  ]);
+
+  const customers = users.filter(u => (u.role || 'CUSTOMER') === 'CUSTOMER');
+  const statusCounts = {
+    PENDING_APPROVAL: 0,
+    ACCEPTED: 0,
+    PREPARING: 0,
+    OUT_FOR_DELIVERY: 0,
+    DELIVERED: 0,
+    CANCELLED: 0
+  };
+
+  let revenue = 0;
+  let paidRevenue = 0;
+  let pendingPaymentsCount = 0;
+  let pendingPaymentsAmount = 0;
+
+  for (const order of orders) {
+    const st = order.order_status || 'PENDING_APPROVAL';
+    if (statusCounts[st] !== undefined) {
+      statusCounts[st] += 1;
+    }
+    const amt = Number(order.total_amount ?? 0);
+    if (st !== 'CANCELLED') {
+      revenue += amt;
+      if (order.payment_status === 'SUCCESS') {
+        paidRevenue += amt;
+      } else if (['PENDING', 'CREATED', 'PROCESSING'].includes(order.payment_status)) {
+        pendingPaymentsCount += 1;
+        pendingPaymentsAmount += amt;
+      }
+    }
+  }
+
+  const lowStockProducts = [];
+  for (const prod of products) {
+    for (const v of prod.variants || []) {
+      if (Number(v.stock_quantity ?? 0) <= 20) {
+        lowStockProducts.push({
+          productId: prod.id,
+          productName: prod.name,
+          variantId: v.id,
+          variantName: v.variant_name,
+          stock_quantity: Number(v.stock_quantity ?? 0),
+          is_active: Boolean(prod.is_active) && Boolean(v.is_active)
+        });
+      }
+    }
+  }
+
+  return {
+    productsCount: products.length,
+    activeProductsCount: products.filter(p => p.is_active !== false).length,
+    ordersCount: orders.length,
+    totalOrders: orders.length,
+    pendingOrders: statusCounts.PENDING_APPROVAL,
+    acceptedOrders: statusCounts.ACCEPTED,
+    preparingOrders: statusCounts.PREPARING,
+    outForDeliveryOrders: statusCounts.OUT_FOR_DELIVERY,
+    deliveredOrders: statusCounts.DELIVERED,
+    cancelledOrders: statusCounts.CANCELLED,
+    usersCount: users.length,
+    totalCustomers: customers.length,
+    revenue: Number(revenue.toFixed(2)),
+    paidRevenue: Number(paidRevenue.toFixed(2)),
+    pendingPaymentsCount,
+    pendingPaymentsAmount: Number(pendingPaymentsAmount.toFixed(2)),
+    lowStockCount: lowStockProducts.length,
+    lowStockProducts,
+    recentOrders: orders.slice(0, 6)
+  };
+};
+
+export const getAdminProductsFromDb = async () => {
+  return await getAllProductsFromDb({ includeInactive: true });
+};
+
+export const adminCreateProductInDb = async (payload = {}) => {
+  const name = String(payload.name || '').trim();
+  const basePrice = Number(payload.price ?? payload.base_price);
+  if (!name) {
+    throw new AdminValidationError('Product name is required.', 400, 'INVALID_PRODUCT_NAME');
+  }
+  if (!Number.isFinite(basePrice) || basePrice <= 0) {
+    throw new AdminValidationError('Product price must be greater than 0.', 400, 'INVALID_PRODUCT_PRICE');
+  }
+
+  let productId = payload.id ? slugifyProductId(payload.id) : slugifyProductId(name);
+  const category = String(payload.category || 'veg-pickles').trim();
+  const oldPrice = payload.oldPrice !== undefined && payload.oldPrice !== '' && payload.oldPrice !== null
+    ? Number(payload.oldPrice)
+    : null;
+  const discount = payload.discount ? String(payload.discount).trim() : null;
+  const image = String(payload.image || payload.image_url || '/images/mango_pickle.png').trim();
+  const isVeg = payload.isVeg !== undefined ? Boolean(payload.isVeg) : category !== 'non-veg-pickles';
+  const isBestSeller = Boolean(payload.isBestSeller);
+  const isActive = payload.is_active !== undefined ? Boolean(payload.is_active) : true;
+  const shortDescription = String(payload.shortDescription || payload.short_description || `${name} crafted in small homemade batches.`).trim();
+  const description = String(payload.description || shortDescription).trim();
+  const ingredients = String(payload.ingredients || 'Fresh ingredients, cold-pressed oil, homemade spices & salt.').trim();
+  const storageInstructions = String(payload.storageInstructions || 'Store in a cool dry place. Always use a clean dry spoon.').trim();
+  const shippingInfo = String(payload.shippingInfo || 'Dispatched in leakproof food-grade sealed jars within 24 hours.').trim();
+
+  const rawVariants = Array.isArray(payload.variants) && payload.variants.length > 0
+    ? payload.variants
+    : [
+        { variant_name: '250g', price: Math.max(50, Math.round(basePrice * 0.55)), stock_quantity: 50, is_active: true },
+        { variant_name: '500g', price: basePrice, stock_quantity: Number(payload.stock ?? 50), is_active: true },
+        { variant_name: '1kg', price: Math.round(basePrice * 1.9), stock_quantity: 40, is_active: true }
+      ];
+
+  const normalizedVariants = rawVariants.map(v => {
+    const vName = String(v.variant_name || v.weight || '500g').trim();
+    const vPrice = Number(v.price);
+    const vStock = Number(v.stock_quantity ?? 0);
+    if (!vName || !Number.isFinite(vPrice) || vPrice <= 0) {
+      throw new AdminValidationError(`Invalid price for variant ${vName || 'unknown'}.`, 400, 'INVALID_VARIANT');
+    }
+    if (!Number.isInteger(vStock) || vStock < 0) {
+      throw new AdminValidationError(`Invalid stock quantity for variant ${vName}.`, 400, 'INVALID_STOCK');
+    }
+    return {
+      variant_name: vName,
+      price: vPrice,
+      stock_quantity: vStock,
+      is_active: v.is_active !== undefined ? Boolean(v.is_active) : true
+    };
+  });
+
+  if (await ensureDb()) {
+    const conn = await dbPool.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [existing] = await conn.execute(`SELECT id FROM products WHERE id = ?`, [productId]);
+      if (existing.length > 0) {
+        productId = `${productId}-${Date.now().toString().slice(-4)}`;
+      }
+
+      await conn.execute(
+        `INSERT INTO products
+          (id, name, category, base_price, old_price, rating, reviews_count, is_veg, is_bestseller, is_active, discount, image_url, short_description, description, ingredients, storage_info, shipping_info)
+         VALUES (?, ?, ?, ?, ?, 5.0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          productId, name, category, basePrice, oldPrice,
+          isVeg ? 1 : 0, isBestSeller ? 1 : 0, isActive ? 1 : 0, discount,
+          image, shortDescription, description, ingredients, storageInstructions, shippingInfo
+        ]
+      );
+
+      for (const v of normalizedVariants) {
+        const sku = `AHF-${productId.toUpperCase()}-${v.variant_name.toUpperCase()}-${Date.now().toString().slice(-3)}`;
+        await conn.execute(
+          `INSERT INTO product_variants (product_id, variant_name, price, stock_quantity, sku, is_active)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+          [productId, v.variant_name, v.price, v.stock_quantity, sku, v.is_active ? 1 : 0]
+        );
+      }
+      await conn.commit();
+      return await getProductByIdFromDb(productId) || (await getAdminProductsFromDb()).find(p => p.id === productId);
+    } catch (err) {
+      await conn.rollback().catch(() => {});
+      if (err instanceof AdminValidationError) throw err;
+      throw new AdminValidationError(`Failed to create product: ${err.message}`, 500, 'CREATE_PRODUCT_FAILED');
+    } finally {
+      conn.release();
+    }
+  }
+
+  if (PRODUCTS_DB.some(p => p.id === productId)) {
+    productId = `${productId}-${Date.now().toString().slice(-4)}`;
+  }
+
+  const weightPrices = {};
+  const variantStock = {};
+  const disabledVariants = [];
+  for (const v of normalizedVariants) {
+    weightPrices[v.variant_name] = v.price;
+    variantStock[v.variant_name] = v.stock_quantity;
+    if (!v.is_active) disabledVariants.push(v.variant_name);
+  }
+
+  const newProduct = {
+    id: productId,
+    name,
+    category,
+    categoryName: category === 'non-veg-pickles' ? 'Non-Veg Pickles' : 'Veg Pickles',
+    subcategory: 'traditional-pickles',
+    price: basePrice,
+    oldPrice,
+    discount,
+    rating: 5.0,
+    reviewsCount: 0,
+    image,
+    weights: normalizedVariants.map(v => v.variant_name),
+    weightPrices,
+    variantStock,
+    disabledVariants,
+    isVeg,
+    isBestSeller,
+    is_active: isActive,
+    stock: variantStock['500g'] ?? normalizedVariants[0].stock_quantity,
+    shortDescription,
+    description,
+    ingredients,
+    storageInstructions,
+    shippingInfo,
+    reviews: []
+  };
+
+  PRODUCTS_DB.push(newProduct);
+  return {
+    ...newProduct,
+    variants: getInMemoryVariantsForProduct(newProduct)
+  };
+};
+
+export const adminUpdateProductInDb = async (productId, payload = {}) => {
+  const normalizedId = String(productId || '').trim();
+  if (!normalizedId) {
+    throw new AdminValidationError('Product ID is required.', 400, 'INVALID_PRODUCT_ID');
+  }
+
+  if (await ensureDb()) {
+    try {
+      const [rows] = await dbPool.execute(`SELECT * FROM products WHERE id = ?`, [normalizedId]);
+      const current = rows[0];
+      if (!current) {
+        throw new AdminValidationError('Product not found.', 404, 'PRODUCT_NOT_FOUND');
+      }
+
+      const name = payload.name !== undefined ? String(payload.name).trim() : current.name;
+      const category = payload.category !== undefined ? String(payload.category).trim() : current.category;
+      const basePrice = payload.price !== undefined || payload.base_price !== undefined
+        ? Number(payload.price ?? payload.base_price)
+        : Number(current.base_price);
+      if (!name || !Number.isFinite(basePrice) || basePrice <= 0) {
+        throw new AdminValidationError('Valid product name and positive price are required.', 400, 'INVALID_PRODUCT_DATA');
+      }
+
+      const oldPrice = payload.oldPrice !== undefined
+        ? (payload.oldPrice === null || payload.oldPrice === '' ? null : Number(payload.oldPrice))
+        : current.old_price;
+      const discount = payload.discount !== undefined ? (payload.discount || null) : current.discount;
+      const imageUrl = payload.image !== undefined || payload.image_url !== undefined
+        ? String(payload.image ?? payload.image_url).trim()
+        : current.image_url;
+      const isVeg = payload.isVeg !== undefined ? (payload.isVeg ? 1 : 0) : current.is_veg;
+      const isBestSeller = payload.isBestSeller !== undefined ? (payload.isBestSeller ? 1 : 0) : current.is_bestseller;
+      const isActive = payload.is_active !== undefined ? (payload.is_active ? 1 : 0) : current.is_active;
+      const shortDescription = payload.shortDescription !== undefined ? String(payload.shortDescription) : current.short_description;
+      const description = payload.description !== undefined ? String(payload.description) : current.description;
+      const ingredients = payload.ingredients !== undefined ? String(payload.ingredients) : current.ingredients;
+      const storageInfo = payload.storageInstructions !== undefined ? String(payload.storageInstructions) : current.storage_info;
+      const shippingInfo = payload.shippingInfo !== undefined ? String(payload.shippingInfo) : current.shipping_info;
+
+      await dbPool.execute(
+        `UPDATE products
+         SET name = ?, category = ?, base_price = ?, old_price = ?, is_veg = ?, is_bestseller = ?,
+             is_active = ?, discount = ?, image_url = ?, short_description = ?, description = ?,
+             ingredients = ?, storage_info = ?, shipping_info = ?
+         WHERE id = ?`,
+        [
+          name, category, basePrice, oldPrice, isVeg, isBestSeller,
+          isActive, discount, imageUrl, shortDescription, description,
+          ingredients, storageInfo, shippingInfo, normalizedId
+        ]
+      );
+
+      if (Array.isArray(payload.variants)) {
+        for (const v of payload.variants) {
+          if (v.id) {
+            await adminUpdateVariantInDb(normalizedId, v.id, v);
+          } else if (v.variant_name) {
+            await adminAddVariantInDb(normalizedId, v);
+          }
+        }
+      }
+
+      const all = await getAdminProductsFromDb();
+      return all.find(p => p.id === normalizedId);
+    } catch (err) {
+      if (err instanceof AdminValidationError) throw err;
+      throw new AdminValidationError(`Failed to update product: ${err.message}`, 500, 'UPDATE_PRODUCT_FAILED');
+    }
+  }
+
+  const product = PRODUCTS_DB.find(p => p.id === normalizedId);
+  if (!product) {
+    throw new AdminValidationError('Product not found.', 404, 'PRODUCT_NOT_FOUND');
+  }
+
+  if (payload.name !== undefined) {
+    const trimmed = String(payload.name).trim();
+    if (!trimmed) throw new AdminValidationError('Product name cannot be empty.', 400, 'INVALID_PRODUCT_NAME');
+    product.name = trimmed;
+  }
+  if (payload.category !== undefined) {
+    product.category = String(payload.category).trim();
+    product.categoryName = product.category === 'non-veg-pickles' ? 'Non-Veg Pickles' : 'Veg Pickles';
+  }
+  if (payload.price !== undefined || payload.base_price !== undefined) {
+    const numPrice = Number(payload.price ?? payload.base_price);
+    if (!Number.isFinite(numPrice) || numPrice <= 0) {
+      throw new AdminValidationError('Product price must be greater than 0.', 400, 'INVALID_PRODUCT_PRICE');
+    }
+    product.price = numPrice;
+    if (product.weightPrices?.['500g'] !== undefined) {
+      product.weightPrices['500g'] = numPrice;
+    }
+  }
+  if (payload.oldPrice !== undefined) product.oldPrice = payload.oldPrice === '' || payload.oldPrice === null ? null : Number(payload.oldPrice);
+  if (payload.discount !== undefined) product.discount = payload.discount || null;
+  if (payload.image !== undefined || payload.image_url !== undefined) product.image = String(payload.image ?? payload.image_url).trim();
+  if (payload.isVeg !== undefined) product.isVeg = Boolean(payload.isVeg);
+  if (payload.isBestSeller !== undefined) product.isBestSeller = Boolean(payload.isBestSeller);
+  if (payload.is_active !== undefined) product.is_active = Boolean(payload.is_active);
+  if (payload.shortDescription !== undefined) product.shortDescription = String(payload.shortDescription);
+  if (payload.description !== undefined) product.description = String(payload.description);
+  if (payload.ingredients !== undefined) product.ingredients = String(payload.ingredients);
+  if (payload.storageInstructions !== undefined) product.storageInstructions = String(payload.storageInstructions);
+  if (payload.shippingInfo !== undefined) product.shippingInfo = String(payload.shippingInfo);
+
+  if (Array.isArray(payload.variants)) {
+    for (const v of payload.variants) {
+      if (v.id) {
+        await adminUpdateVariantInDb(normalizedId, v.id, v);
+      } else if (v.variant_name) {
+        await adminAddVariantInDb(normalizedId, v);
+      }
+    }
+  }
+
+  return (await getAdminProductsFromDb()).find(p => p.id === normalizedId);
+};
+
+export const adminToggleProductStatusInDb = async (productId, isActive) => {
+  return await adminUpdateProductInDb(productId, { is_active: Boolean(isActive) });
+};
+
+export const adminAddVariantInDb = async (productId, payload = {}) => {
+  const normalizedProductId = String(productId || '').trim();
+  const variantName = String(payload.variant_name || payload.weight || '').trim();
+  const price = Number(payload.price);
+  const stockQuantity = Number(payload.stock_quantity ?? 0);
+  const isActive = payload.is_active !== undefined ? Boolean(payload.is_active) : true;
+
+  if (!normalizedProductId || !variantName) {
+    throw new AdminValidationError('Product ID and variant name are required.', 400, 'INVALID_VARIANT');
+  }
+  if (!Number.isFinite(price) || price <= 0) {
+    throw new AdminValidationError('Variant price must be greater than 0.', 400, 'INVALID_VARIANT_PRICE');
+  }
+  if (!Number.isInteger(stockQuantity) || stockQuantity < 0) {
+    throw new AdminValidationError('Variant stock must be a non-negative integer.', 400, 'INVALID_VARIANT_STOCK');
+  }
+
+  if (await ensureDb()) {
+    try {
+      const [prods] = await dbPool.execute(`SELECT id FROM products WHERE id = ?`, [normalizedProductId]);
+      if (prods.length === 0) {
+        throw new AdminValidationError('Product not found.', 404, 'PRODUCT_NOT_FOUND');
+      }
+      const sku = `AHF-${normalizedProductId.toUpperCase()}-${variantName.toUpperCase()}-${Date.now().toString().slice(-3)}`;
+      await dbPool.execute(
+        `INSERT INTO product_variants (product_id, variant_name, price, stock_quantity, sku, is_active)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [normalizedProductId, variantName, price, stockQuantity, sku, isActive ? 1 : 0]
+      );
+      return (await getAdminProductsFromDb()).find(p => p.id === normalizedProductId);
+    } catch (err) {
+      if (err instanceof AdminValidationError) throw err;
+      throw new AdminValidationError(`Failed to add variant: ${err.message}`, 400, 'ADD_VARIANT_FAILED');
+    }
+  }
+
+  const product = PRODUCTS_DB.find(p => p.id === normalizedProductId);
+  if (!product) {
+    throw new AdminValidationError('Product not found.', 404, 'PRODUCT_NOT_FOUND');
+  }
+  product.weights = Array.isArray(product.weights) ? [...product.weights] : [];
+  if (!product.weights.includes(variantName)) {
+    product.weights.push(variantName);
+  }
+  product.weightPrices = { ...(product.weightPrices || {}), [variantName]: price };
+  product.variantStock = { ...(product.variantStock || {}), [variantName]: stockQuantity };
+  product.disabledVariants = (product.disabledVariants || []).filter(w => w !== variantName);
+  if (!isActive) product.disabledVariants.push(variantName);
+
+  return (await getAdminProductsFromDb()).find(p => p.id === normalizedProductId);
+};
+
+export const adminUpdateVariantInDb = async (productId, variantId, payload = {}) => {
+  const normalizedProductId = String(productId || '').trim();
+  const numericVariantId = Number(variantId);
+  if (!normalizedProductId || !Number.isInteger(numericVariantId) || numericVariantId <= 0) {
+    throw new AdminValidationError('Invalid product or variant ID.', 400, 'INVALID_VARIANT_ID');
+  }
+
+  if (await ensureDb()) {
+    try {
+      const [rows] = await dbPool.execute(
+        `SELECT * FROM product_variants WHERE id = ? AND product_id = ?`,
+        [numericVariantId, normalizedProductId]
+      );
+      const current = rows[0];
+      if (!current) {
+        throw new AdminValidationError('Product variant not found.', 404, 'VARIANT_NOT_FOUND');
+      }
+
+      const nextName = payload.variant_name !== undefined ? String(payload.variant_name).trim() : current.variant_name;
+      const nextPrice = payload.price !== undefined ? Number(payload.price) : Number(current.price);
+      const nextStock = payload.stock_quantity !== undefined ? Number(payload.stock_quantity) : Number(current.stock_quantity);
+      const nextActive = payload.is_active !== undefined ? (payload.is_active ? 1 : 0) : current.is_active;
+
+      if (!nextName || !Number.isFinite(nextPrice) || nextPrice <= 0) {
+        throw new AdminValidationError('Variant price must be positive.', 400, 'INVALID_VARIANT_PRICE');
+      }
+      if (!Number.isInteger(nextStock) || nextStock < 0) {
+        throw new AdminValidationError('Stock quantity must be a non-negative integer.', 400, 'INVALID_VARIANT_STOCK');
+      }
+
+      await dbPool.execute(
+        `UPDATE product_variants SET variant_name = ?, price = ?, stock_quantity = ?, is_active = ? WHERE id = ? AND product_id = ?`,
+        [nextName, nextPrice, nextStock, nextActive, numericVariantId, normalizedProductId]
+      );
+
+      if (String(nextName).toLowerCase() === '500g') {
+        await dbPool.execute(`UPDATE products SET base_price = ? WHERE id = ?`, [nextPrice, normalizedProductId]);
+      }
+
+      return (await getAdminProductsFromDb()).find(p => p.id === normalizedProductId);
+    } catch (err) {
+      if (err instanceof AdminValidationError) throw err;
+      throw new AdminValidationError(`Failed to update variant: ${err.message}`, 400, 'UPDATE_VARIANT_FAILED');
+    }
+  }
+
+  const product = PRODUCTS_DB.find(p => p.id === normalizedProductId);
+  if (!product) {
+    throw new AdminValidationError('Product not found.', 404, 'PRODUCT_NOT_FOUND');
+  }
+  const variants = getInMemoryVariantsForProduct(product);
+  const target = variants.find(v => v.id === numericVariantId);
+  if (!target) {
+    throw new AdminValidationError('Product variant not found.', 404, 'VARIANT_NOT_FOUND');
+  }
+
+  const wName = target.variant_name;
+  if (payload.price !== undefined) {
+    const pNum = Number(payload.price);
+    if (!Number.isFinite(pNum) || pNum <= 0) {
+      throw new AdminValidationError('Variant price must be positive.', 400, 'INVALID_VARIANT_PRICE');
+    }
+    product.weightPrices = { ...(product.weightPrices || {}), [wName]: pNum };
+    if (String(wName).toLowerCase() === '500g') {
+      product.price = pNum;
+    }
+  }
+  if (payload.stock_quantity !== undefined) {
+    const sNum = Number(payload.stock_quantity);
+    if (!Number.isInteger(sNum) || sNum < 0) {
+      throw new AdminValidationError('Stock quantity must be a non-negative integer.', 400, 'INVALID_VARIANT_STOCK');
+    }
+    product.variantStock = { ...(product.variantStock || {}) };
+    // Initialize missing weights from product.stock before updating target weight
+    for (const w of product.weights || ['250g', '500g', '1kg']) {
+      if (product.variantStock[w] === undefined) {
+        product.variantStock[w] = Number(product.stock ?? 50);
+      }
+    }
+    product.variantStock[wName] = sNum;
+    if (String(wName).toLowerCase() === '500g') {
+      product.stock = sNum;
+    }
+  }
+  if (payload.is_active !== undefined) {
+    product.disabledVariants = (product.disabledVariants || []).filter(w => w !== wName);
+    if (!payload.is_active) {
+      product.disabledVariants.push(wName);
+    }
+  }
+
+  return (await getAdminProductsFromDb()).find(p => p.id === normalizedProductId);
+};
+
+export const getAdminCustomersFromDb = async () => {
+  const [users, orders] = await Promise.all([
+    getAllUsersFromDb(),
+    getAllOrdersFromDb()
+  ]);
+
+  const statsByUser = new Map();
+  for (const order of orders) {
+    const uid = Number(order.user_id);
+    if (!uid) continue;
+    const prev = statsByUser.get(uid) || { ordersCount: 0, totalSpent: 0 };
+    prev.ordersCount += 1;
+    if (order.order_status !== 'CANCELLED') {
+      prev.totalSpent = Number((prev.totalSpent + Number(order.total_amount ?? 0)).toFixed(2));
+    }
+    statsByUser.set(uid, prev);
+  }
+
+  // Strictly sanitized users only — password/password_hash are never included
+  return users.map(u => {
+    const s = statsByUser.get(Number(u.id)) || { ordersCount: 0, totalSpent: 0 };
+    return {
+      ...u,
+      ordersCount: s.ordersCount,
+      totalSpent: s.totalSpent
+    };
+  });
+};
+
+export const getAdminCustomerOrdersFromDb = async (userId) => {
+  const numericUserId = Number(userId);
+  if (!Number.isInteger(numericUserId) || numericUserId <= 0) {
+    throw new AdminValidationError('Invalid customer ID.', 400, 'INVALID_CUSTOMER_ID');
+  }
+
+  const users = await getAllUsersFromDb();
+  const customer = users.find(u => Number(u.id) === numericUserId);
+  if (!customer) {
+    throw new AdminValidationError('Customer not found.', 404, 'CUSTOMER_NOT_FOUND');
+  }
+
+  const orders = await getUserOrdersFromDb(numericUserId);
+  return { customer, orders };
+};
+
+export const adminToggleCustomerStatusInDb = async (targetUserId, isActive, actingAdminId) => {
+  const numericTargetId = Number(targetUserId);
+  if (!Number.isInteger(numericTargetId) || numericTargetId <= 0) {
+    throw new AdminValidationError('Invalid user ID.', 400, 'INVALID_USER_ID');
+  }
+  if (Number(actingAdminId) === numericTargetId && !isActive) {
+    throw new AdminValidationError('Administrators cannot deactivate their own account.', 400, 'CANNOT_SELF_DEACTIVATE');
+  }
+
+  const existing = await findUserById(numericTargetId);
+  if (!existing) {
+    throw new AdminValidationError('Customer account not found.', 404, 'CUSTOMER_NOT_FOUND');
+  }
+
+  const updated = await updateUserStatus(numericTargetId, Boolean(isActive));
+  return sanitizeUser(updated);
+};
+
+export const getAdminPaymentsFromDb = async () => {
+  const orders = await getAllOrdersFromDb();
+
+  // Never include gateway_signature or sensitive credentials
+  return orders.map(order => ({
+    order_id: order.order_id,
+    user_id: order.user_id,
+    customer_name: order.customer_name,
+    customer_email: order.customer_email,
+    amount: Number(order.total_amount ?? 0),
+    currency: order.payment?.currency || 'INR',
+    payment_method: order.payment_method || 'COD',
+    payment_status: order.payment_status || 'PENDING',
+    order_status: order.order_status,
+    gateway: order.payment?.gateway || (order.payment_method === 'COD' ? 'CASH_ON_DELIVERY' : 'RAZORPAY'),
+    gateway_reference: order.payment?.gateway_payment_id || order.payment?.gateway_order_id || (order.payment_method === 'COD' ? `COD-${order.order_id}` : 'PENDING_INIT'),
+    signature_verified: Boolean(order.payment?.signature_verified),
+    date: order.payment?.created_at || order.created_at
+  }));
+};
+
+export const getAdminDeliveryZonesFromDb = async () => {
+  if (await ensureDb()) {
+    try {
+      const [rows] = await dbPool.execute(`SELECT * FROM delivery_zones ORDER BY id ASC`);
+      return rows.map(z => ({
+        id: Number(z.id),
+        zone_name: z.zone_name,
+        pincode: z.pincode,
+        delivery_fee: Number(z.delivery_fee),
+        estimated_hours: Number(z.estimated_hours),
+        bulk_free_delivery_threshold: Number(z.bulk_free_delivery_threshold ?? 500),
+        is_active: Boolean(Number(z.is_active))
+      }));
+    } catch (err) {
+      console.warn('MySQL getAdminDeliveryZones error:', err.message);
+    }
+  }
+  return DELIVERY_ZONES_DB.map(z => ({ ...z }));
+};
+
+export const adminCreateDeliveryZoneInDb = async (payload = {}) => {
+  const zoneName = String(payload.zone_name || '').trim();
+  const pincode = String(payload.pincode || '').trim();
+  const deliveryFee = Number(payload.delivery_fee ?? 50);
+  const estimatedHours = Number(payload.estimated_hours ?? 48);
+  const threshold = Number(payload.bulk_free_delivery_threshold ?? 500);
+  const isActive = payload.is_active !== undefined ? Boolean(payload.is_active) : true;
+
+  if (!zoneName) throw new AdminValidationError('Zone name is required.', 400, 'INVALID_ZONE_NAME');
+  if (!/^\d{6}$/.test(pincode) || pincode === '000000') {
+    throw new AdminValidationError('Valid 6-digit pincode is required.', 400, 'INVALID_PINCODE');
+  }
+  if (!Number.isFinite(deliveryFee) || deliveryFee < 0) {
+    throw new AdminValidationError('Delivery fee must be non-negative.', 400, 'INVALID_FEE');
+  }
+
+  if (await ensureDb()) {
+    try {
+      const [res] = await dbPool.execute(
+        `INSERT INTO delivery_zones (zone_name, pincode, delivery_fee, estimated_hours, bulk_free_delivery_threshold, is_active)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [zoneName, pincode, deliveryFee, estimatedHours, threshold, isActive ? 1 : 0]
+      );
+      const all = await getAdminDeliveryZonesFromDb();
+      return all.find(z => z.id === res.insertId) || all.find(z => z.pincode === pincode);
+    } catch (err) {
+      if (err?.code === 'ER_DUP_ENTRY' || err?.errno === 1062) {
+        throw new AdminValidationError(`Pincode ${pincode} already exists in delivery zones.`, 409, 'DUPLICATE_PINCODE');
+      }
+      throw new AdminValidationError(`Failed to create delivery zone: ${err.message}`, 400, 'CREATE_ZONE_FAILED');
+    }
+  }
+
+  if (DELIVERY_ZONES_DB.some(z => z.pincode === pincode)) {
+    throw new AdminValidationError(`Pincode ${pincode} already exists in delivery zones.`, 409, 'DUPLICATE_PINCODE');
+  }
+  const newZone = {
+    id: DELIVERY_ZONES_DB.reduce((max, z) => Math.max(max, Number(z.id || 0)), 0) + 1,
+    zone_name: zoneName,
+    pincode,
+    delivery_fee: deliveryFee,
+    estimated_hours: estimatedHours,
+    bulk_free_delivery_threshold: threshold,
+    is_active: isActive
+  };
+  DELIVERY_ZONES_DB.push(newZone);
+  return { ...newZone };
+};
+
+export const adminUpdateDeliveryZoneInDb = async (zoneId, payload = {}) => {
+  const numericZoneId = Number(zoneId);
+  if (!Number.isInteger(numericZoneId) || numericZoneId <= 0) {
+    throw new AdminValidationError('Invalid delivery zone ID.', 400, 'INVALID_ZONE_ID');
+  }
+
+  if (await ensureDb()) {
+    try {
+      const [rows] = await dbPool.execute(`SELECT * FROM delivery_zones WHERE id = ?`, [numericZoneId]);
+      const current = rows[0];
+      if (!current) {
+        throw new AdminValidationError('Delivery zone not found.', 404, 'ZONE_NOT_FOUND');
+      }
+      const nextName = payload.zone_name !== undefined ? String(payload.zone_name).trim() : current.zone_name;
+      const nextFee = payload.delivery_fee !== undefined ? Number(payload.delivery_fee) : Number(current.delivery_fee);
+      const nextHours = payload.estimated_hours !== undefined ? Number(payload.estimated_hours) : Number(current.estimated_hours);
+      const nextThreshold = payload.bulk_free_delivery_threshold !== undefined
+        ? Number(payload.bulk_free_delivery_threshold)
+        : Number(current.bulk_free_delivery_threshold);
+      const nextActive = payload.is_active !== undefined ? (payload.is_active ? 1 : 0) : current.is_active;
+
+      await dbPool.execute(
+        `UPDATE delivery_zones
+         SET zone_name = ?, delivery_fee = ?, estimated_hours = ?, bulk_free_delivery_threshold = ?, is_active = ?
+         WHERE id = ?`,
+        [nextName, nextFee, nextHours, nextThreshold, nextActive, numericZoneId]
+      );
+      const all = await getAdminDeliveryZonesFromDb();
+      return all.find(z => z.id === numericZoneId);
+    } catch (err) {
+      if (err instanceof AdminValidationError) throw err;
+      throw new AdminValidationError(`Failed to update delivery zone: ${err.message}`, 400, 'UPDATE_ZONE_FAILED');
+    }
+  }
+
+  const zone = DELIVERY_ZONES_DB.find(z => Number(z.id) === numericZoneId);
+  if (!zone) {
+    throw new AdminValidationError('Delivery zone not found.', 404, 'ZONE_NOT_FOUND');
+  }
+  if (payload.zone_name !== undefined) zone.zone_name = String(payload.zone_name).trim();
+  if (payload.delivery_fee !== undefined) zone.delivery_fee = Number(payload.delivery_fee);
+  if (payload.estimated_hours !== undefined) zone.estimated_hours = Number(payload.estimated_hours);
+  if (payload.bulk_free_delivery_threshold !== undefined) zone.bulk_free_delivery_threshold = Number(payload.bulk_free_delivery_threshold);
+  if (payload.is_active !== undefined) zone.is_active = Boolean(payload.is_active);
+  return { ...zone };
 };
