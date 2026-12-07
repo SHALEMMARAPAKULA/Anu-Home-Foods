@@ -216,7 +216,23 @@ export const TRANSLATIONS = {
       grandTotal: 'Grand Total:',
       placingOrder: 'Placing Order...',
       confirmOrder: 'Confirm & Place Order 🛒',
+      viewOrders: 'View My Orders →',
       orderError: 'Failed to place order. Please check item availability.'
+    },
+    orders: {
+      breadcrumb: 'My Orders',
+      title: 'My Pickle Orders',
+      shopMore: 'Shop More Pickles',
+      emptyTitle: 'No Orders Yet',
+      emptyMessage: 'Once you place a homemade pickle order, you can track and manage it here.',
+      emptyAction: 'Start Shopping',
+      statusLabel: 'Order Status',
+      paymentLabel: 'Payment',
+      cancelBtn: 'Cancel Order',
+      cancelling: 'Cancelling...',
+      cancelConfirm: 'Are you sure you want to cancel this order?',
+      cancelError: 'Could not cancel order.',
+      loadError: 'Failed to load orders.'
     },
     auth: {
       loginTitle: 'Welcome Back',
@@ -266,7 +282,8 @@ export const TRANSLATIONS = {
       deactivateError: 'Failed to deactivate account.',
       quickShop: 'Shop Fresh Pickles →',
       quickCart: 'View Shopping Cart →',
-      quickCheckout: 'Proceed to Checkout →'
+      quickCheckout: 'Proceed to Checkout →',
+      quickOrders: 'View My Orders →'
     },
     about: {
       pageTitle: 'Our Story | ANU HOME FOODS',
@@ -591,7 +608,23 @@ export const TRANSLATIONS = {
       grandTotal: 'మొత్తం చెల్లింపు:',
       placingOrder: 'ఆర్డర్ నమోదు అవుతోంది...',
       confirmOrder: 'ఆర్డర్ నిర్ధారించండి 🛒',
+      viewOrders: 'నా ఆర్డర్లు చూడండి →',
       orderError: 'ఆర్డర్ నమోదు చేయడంలో విఫలమైంది. దయచేసి స్టాక్ అందుబాటును సరిచూడండి.'
+    },
+    orders: {
+      breadcrumb: 'నా ఆర్డర్లు',
+      title: 'నా ఊరగాయ ఆర్డర్లు',
+      shopMore: 'మరిన్ని ఊరగాయలు కొనండి',
+      emptyTitle: 'ఇంకా ఆర్డర్లు లేవు',
+      emptyMessage: 'మీరు ఆర్డర్ చేసిన తర్వాత, ఇక్కడ ట్రాక్ చేయవచ్చు మరియు నిర్వహించవచ్చు.',
+      emptyAction: 'షాపింగ్ ప్రారంభించండి',
+      statusLabel: 'ఆర్డర్ స్థితి',
+      paymentLabel: 'చెల్లింపు',
+      cancelBtn: 'ఆర్డర్ రద్దు చేయండి',
+      cancelling: 'రద్దు చేస్తోంది...',
+      cancelConfirm: 'మీరు ఖచ్చితంగా ఈ ఆర్డర్‌ను రద్దు చేయాలనుకుంటున్నారా?',
+      cancelError: 'ఆర్డర్ రద్దు చేయలేకపోయాము.',
+      loadError: 'ఆర్డర్లు లోడ్ చేయడంలో విఫలమైంది.'
     },
     auth: {
       loginTitle: 'తిరిగి స్వాగతం',
@@ -641,7 +674,8 @@ export const TRANSLATIONS = {
       deactivateError: 'ఖాతాను నిష్క్రియం చేయడంలో విఫలమైంది.',
       quickShop: 'తాజా ఊరగాయలు కొనండి →',
       quickCart: 'షాపింగ్ కార్ట్ చూడండి →',
-      quickCheckout: 'చెక్అవుట్‌కు వెళ్ళండి →'
+      quickCheckout: 'చెక్అవుట్‌కు వెళ్ళండి →',
+      quickOrders: 'నా ఆర్డర్లు చూడండి →'
     },
     about: {
       pageTitle: 'మా కథ | అను హోమ్ ఫుడ్స్',

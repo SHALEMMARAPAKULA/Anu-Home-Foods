@@ -255,6 +255,20 @@ export const USERS_DB = [];
 export const CARTS_DB = [];
 export const WISHLIST_DB = [];
 export const NOTIFICATIONS_DB = [];
+export const DELIVERY_ZONES_DB = [
+  { zone_name: 'Vijayawada Central', pincode: '520001', delivery_fee: 0.00, estimated_hours: 24, bulk_free_delivery_threshold: 500.00, is_active: true },
+  { zone_name: 'Guntur Urban', pincode: '522002', delivery_fee: 40.00, estimated_hours: 24, bulk_free_delivery_threshold: 500.00, is_active: true },
+  { zone_name: 'Narasaraopet Local', pincode: '522439', delivery_fee: 50.00, estimated_hours: 48, bulk_free_delivery_threshold: 500.00, is_active: true },
+  { zone_name: 'Visakhapatnam Metro', pincode: '530001', delivery_fee: 50.00, estimated_hours: 48, bulk_free_delivery_threshold: 500.00, is_active: true },
+  { zone_name: 'Hyderabad Metro', pincode: '500001', delivery_fee: 50.00, estimated_hours: 48, bulk_free_delivery_threshold: 500.00, is_active: true },
+  { zone_name: 'Tirupati Temple Zone', pincode: '517501', delivery_fee: 60.00, estimated_hours: 72, bulk_free_delivery_threshold: 600.00, is_active: true }
+];
+
+// Optional test hook to simulate database failure mid-transaction
+let orderFailureSimulator = null;
+export const setOrderFailureSimulator = (fn) => {
+  orderFailureSimulator = typeof fn === 'function' ? fn : null;
+};
 
 // MySQL Connection Pool Setup (supports Railway/cloud DATABASE_URL or DB_*/MYSQL* vars)
 let dbPool = null;
@@ -262,6 +276,7 @@ let dbInitPromise = null;
 let lastAttemptAt = 0;
 let lastLoggedReason = null;
 let cartSchemaChecked = false;
+let orderSchemaChecked = false;
 let catalogSyncedToDb = false;
 
 const syncCatalogToDb = async (conn) => {
@@ -366,6 +381,30 @@ const initDbPool = async () => {
         await conn.execute(`ALTER TABLE cart_items ADD COLUMN selected_weight VARCHAR(20) DEFAULT '500g'`);
       } catch {
         // column may already exist
+      }
+    }
+    if (!orderSchemaChecked) {
+      orderSchemaChecked = true;
+      try {
+        await conn.execute(
+          `ALTER TABLE orders MODIFY COLUMN order_status ENUM('PENDING_APPROVAL', 'PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED') DEFAULT 'PENDING_APPROVAL'`
+        );
+        await conn.execute(`UPDATE orders SET order_status = 'PENDING_APPROVAL' WHERE order_status = 'PLACED'`);
+        await conn.execute(
+          `ALTER TABLE orders MODIFY COLUMN order_status ENUM('PENDING_APPROVAL', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED') DEFAULT 'PENDING_APPROVAL'`
+        );
+      } catch {
+        // enum may already match
+      }
+      try {
+        await conn.execute(`ALTER TABLE orders ADD COLUMN idempotency_key VARCHAR(120) DEFAULT NULL`);
+      } catch {
+        // column may already exist
+      }
+      try {
+        await conn.execute(`ALTER TABLE orders ADD UNIQUE KEY unique_user_idempotency (user_id, idempotency_key)`);
+      } catch {
+        // unique index may already exist
       }
     }
     await syncCatalogToDb(conn);
@@ -1534,8 +1573,819 @@ export const toggleWishlistItemInDb = async (userId, productId) => {
 };
 
 // =======================================================
-// 5. Orders & Order Items Repository
+// 5. Orders & Order Items Transactional Repository
 // =======================================================
+export const ALLOWED_ORDER_STATUSES = [
+  'PENDING_APPROVAL',
+  'ACCEPTED',
+  'PREPARING',
+  'OUT_FOR_DELIVERY',
+  'DELIVERED',
+  'CANCELLED'
+];
+
+export const ALLOWED_PAYMENT_STATUSES = [
+  'PENDING',
+  'PROCESSING',
+  'SUCCESS',
+  'FAILED',
+  'REFUNDED'
+];
+
+export const CANCELLABLE_ORDER_STATUSES = ['PENDING_APPROVAL', 'ACCEPTED'];
+
+export class OrderValidationError extends Error {
+  constructor(message, status = 400, code = 'ORDER_VALIDATION_ERROR', extra = {}) {
+    super(message);
+    this.name = 'OrderValidationError';
+    this.status = status;
+    this.code = code;
+    Object.assign(this, extra);
+  }
+}
+
+const formatOrderItemSnapshot = (item) => {
+  const unitPrice = Number(item.unit_price ?? item.unitPrice ?? 0);
+  const quantity = Number(item.quantity ?? 1);
+  const totalPrice = Number(Number(item.total_price ?? item.totalPrice ?? unitPrice * quantity).toFixed(2));
+  return {
+    id: item.id || null,
+    order_id: item.order_id || item.orderId,
+    product_id: item.product_id || item.productId,
+    variant_id: item.variant_id !== undefined && item.variant_id !== null ? Number(item.variant_id) : (item.variantId ?? null),
+    product_name: item.product_name || item.name,
+    variant_name: item.variant_name || item.weight || item.selectedWeight || '500g',
+    weight: item.weight || item.variant_name || item.selectedWeight || '500g',
+    quantity,
+    unit_price: unitPrice,
+    unitPrice,
+    total_price: totalPrice,
+    totalPrice
+  };
+};
+
+const formatOrderRecord = (order, items = []) => {
+  const mappedItems = items.map(formatOrderItemSnapshot);
+  const orderId = order.order_id || order.orderId;
+  return {
+    id: order.id || null,
+    order_id: orderId,
+    orderId,
+    user_id: Number(order.user_id),
+    customer_name: order.customer_name,
+    customer_email: order.customer_email,
+    customer_phone: order.customer_phone,
+    delivery_address: order.delivery_address,
+    subtotal: Number(order.subtotal ?? 0),
+    shipping_fee: Number(order.shipping_fee ?? 0),
+    discount_amount: Number(order.discount_amount ?? 0),
+    total_amount: Number(order.total_amount ?? 0),
+    payment_method: order.payment_method || 'COD',
+    payment_status: order.payment_status || 'PENDING',
+    order_status: order.order_status || 'PENDING_APPROVAL',
+    estimated_delivery: order.estimated_delivery || null,
+    idempotency_key: order.idempotency_key || null,
+    items: mappedItems,
+    created_at: order.created_at || order.createdAt || new Date().toISOString(),
+    updated_at: order.updated_at || order.updatedAt || order.created_at || new Date().toISOString()
+  };
+};
+
+const computeServerDiscountAndShipping = ({ subtotal, couponCode, zone }) => {
+  const cleanCoupon = typeof couponCode === 'string' ? couponCode.trim().toUpperCase() : '';
+  let discountAmount = 0;
+  let forceFreeShipping = false;
+
+  if (cleanCoupon === 'ANU10' || cleanCoupon === 'PICKLE10') {
+    discountAmount = Math.round(subtotal * 0.1);
+  } else if (cleanCoupon === 'FREESHIP') {
+    discountAmount = Math.round(subtotal * 0.05);
+    forceFreeShipping = true;
+  }
+
+  const afterDiscount = Math.max(0, Number((subtotal - discountAmount).toFixed(2)));
+  const threshold = Number(zone.bulk_free_delivery_threshold ?? 500);
+  const baseFee = Number(zone.delivery_fee ?? 50);
+  const shippingFee = forceFreeShipping || afterDiscount === 0 || afterDiscount >= threshold ? 0 : baseFee;
+  const totalAmount = Number((afterDiscount + shippingFee).toFixed(2));
+
+  return {
+    coupon: cleanCoupon || null,
+    discountAmount: Number(discountAmount.toFixed(2)),
+    shippingFee: Number(shippingFee.toFixed(2)),
+    totalAmount
+  };
+};
+
+const buildValidatedAddressPayload = (customer = {}) => {
+  const fullName = String(customer.fullName || customer.customer_name || customer.name || '').trim();
+  const phone = String(customer.phone || customer.customer_phone || '').trim();
+  const email = String(customer.email || customer.customer_email || '').trim();
+  const address = String(customer.address || customer.delivery_address || '').trim();
+  const city = String(customer.city || '').trim();
+  const state = String(customer.state || '').trim();
+  const pincode = String(customer.pincode || '').trim();
+
+  if (fullName.length < 2) {
+    throw new OrderValidationError('Customer full name is required.', 400, 'INVALID_ADDRESS');
+  }
+  const digitsOnlyPhone = phone.replace(/\D/g, '');
+  if (digitsOnlyPhone.length < 10) {
+    throw new OrderValidationError('Valid 10-digit phone number is required.', 400, 'INVALID_ADDRESS');
+  }
+  if (!address || !city || !state) {
+    throw new OrderValidationError('Complete delivery address, city, and state are required.', 400, 'INVALID_ADDRESS');
+  }
+  if (!/^\d{6}$/.test(pincode) || pincode === '000000') {
+    throw new OrderValidationError('Valid 6-digit delivery pincode is required.', 400, 'INVALID_PINCODE');
+  }
+
+  return {
+    fullName,
+    phone,
+    email,
+    pincode,
+    formattedAddress: `${address}, ${city}, ${state} - ${pincode}`
+  };
+};
+
+export const checkDeliveryEligibilityByPincode = async (rawPincode) => {
+  const pincode = String(rawPincode || '').trim();
+  if (!/^\d{6}$/.test(pincode) || pincode === '000000') {
+    throw new OrderValidationError('Enter a valid 6-digit pincode to check delivery.', 400, 'INVALID_PINCODE');
+  }
+
+  if (await ensureDb()) {
+    try {
+      const [rows] = await dbPool.execute(`SELECT * FROM delivery_zones WHERE pincode = ?`, [pincode]);
+      if (rows.length > 0) {
+        const zone = rows[0];
+        if (!Boolean(Number(zone.is_active))) {
+          throw new OrderValidationError(
+            `Delivery is currently unavailable for pincode ${pincode}.`,
+            400,
+            'DELIVERY_UNAVAILABLE'
+          );
+        }
+        return {
+          eligible: true,
+          zone_name: zone.zone_name,
+          pincode: zone.pincode,
+          delivery_fee: Number(zone.delivery_fee),
+          estimated_hours: Number(zone.estimated_hours),
+          bulk_free_delivery_threshold: Number(zone.bulk_free_delivery_threshold ?? 500)
+        };
+      }
+    } catch (err) {
+      if (err instanceof OrderValidationError) throw err;
+      console.warn('MySQL getDeliveryZone error:', err.message);
+    }
+  }
+
+  const memZone = DELIVERY_ZONES_DB.find(z => z.pincode === pincode);
+  if (memZone) {
+    if (!memZone.is_active) {
+      throw new OrderValidationError(
+        `Delivery is currently unavailable for pincode ${pincode}.`,
+        400,
+        'DELIVERY_UNAVAILABLE'
+      );
+    }
+    return {
+      eligible: true,
+      zone_name: memZone.zone_name,
+      pincode: memZone.pincode,
+      delivery_fee: Number(memZone.delivery_fee),
+      estimated_hours: Number(memZone.estimated_hours),
+      bulk_free_delivery_threshold: Number(memZone.bulk_free_delivery_threshold ?? 500)
+    };
+  }
+
+  return {
+    eligible: true,
+    zone_name: 'Standard Andhra & National Delivery',
+    pincode,
+    delivery_fee: 50.0,
+    estimated_hours: 48,
+    bulk_free_delivery_threshold: 500.0
+  };
+};
+
+export const getDeliveryZoneByPincode = checkDeliveryEligibilityByPincode;
+
+export const createOrderFromUserCartInDb = async (userId, {
+  customer = {},
+  paymentMethod = 'COD',
+  couponCode = null,
+  idempotencyKey = null
+} = {}) => {
+  const numericUserId = Number(userId);
+  if (!Number.isInteger(numericUserId) || numericUserId <= 0) {
+    throw new OrderValidationError('Authenticated user is invalid.', 401, 'UNAUTHORIZED');
+  }
+
+  const normalizedPaymentMethod = String(paymentMethod || 'COD').trim().toUpperCase();
+  if (normalizedPaymentMethod !== 'COD' && normalizedPaymentMethod !== 'ONLINE') {
+    throw new OrderValidationError('Payment method must be COD or ONLINE.', 400, 'INVALID_PAYMENT_METHOD');
+  }
+
+  const cleanIdempotencyKey = typeof idempotencyKey === 'string' && idempotencyKey.trim()
+    ? idempotencyKey.trim().slice(0, 120)
+    : null;
+
+  const addr = buildValidatedAddressPayload(customer);
+  const zone = await checkDeliveryEligibilityByPincode(addr.pincode);
+  const estimatedDelivery = `Within ${zone.estimated_hours} hours (${zone.zone_name})`;
+
+  if (await ensureDb()) {
+    const conn = await dbPool.getConnection();
+    let committed = false;
+    let createdOrderId = null;
+    try {
+      await conn.beginTransaction();
+
+      // Idempotency check (duplicate submit guard)
+      if (cleanIdempotencyKey) {
+        const [dupOrders] = await conn.execute(
+          `SELECT * FROM orders WHERE user_id = ? AND idempotency_key = ? LIMIT 1`,
+          [numericUserId, cleanIdempotencyKey]
+        );
+        if (dupOrders.length > 0) {
+          const existing = dupOrders[0];
+          const [dupItems] = await conn.execute(
+            `SELECT * FROM order_items WHERE order_id = ?`,
+            [existing.order_id]
+          );
+          await conn.commit();
+          return { duplicate: true, order: formatOrderRecord(existing, dupItems) };
+        }
+      }
+
+      // 1. Lock & fetch user's active cart from database
+      const [carts] = await conn.execute(
+        `SELECT * FROM carts WHERE user_id = ? AND status = 'ACTIVE' FOR UPDATE`,
+        [numericUserId]
+      );
+      const cart = carts[0];
+      if (!cart) {
+        throw new OrderValidationError('Your cart is empty.', 400, 'EMPTY_CART');
+      }
+
+      const [cartRows] = await conn.execute(
+        `SELECT * FROM cart_items WHERE cart_id = ? ORDER BY id ASC FOR UPDATE`,
+        [cart.id]
+      );
+      if (cartRows.length === 0) {
+        throw new OrderValidationError('Your cart is empty.', 400, 'EMPTY_CART');
+      }
+
+      // 2. Fetch authoritative products, variants, prices & lock stock inside transaction
+      const snapshotItems = [];
+      let subtotal = 0;
+
+      for (const ci of cartRows) {
+        const qty = Number(ci.quantity);
+        if (!Number.isInteger(qty) || qty < 1) {
+          throw new OrderValidationError('Invalid cart item quantity.', 400, 'INVALID_QUANTITY');
+        }
+
+        const [products] = await conn.execute(`SELECT * FROM products WHERE id = ?`, [ci.product_id]);
+        const product = products[0];
+        if (!product) {
+          throw new OrderValidationError(`Product "${ci.product_id}" no longer exists.`, 404, 'PRODUCT_NOT_FOUND');
+        }
+        if (!Boolean(Number(product.is_active))) {
+          throw new OrderValidationError(`"${product.name}" is currently unavailable.`, 400, 'PRODUCT_INACTIVE');
+        }
+
+        let variant = null;
+        if (ci.variant_id) {
+          const [variants] = await conn.execute(
+            `SELECT * FROM product_variants WHERE id = ? FOR UPDATE`,
+            [ci.variant_id]
+          );
+          variant = variants[0];
+        } else {
+          const [variants] = await conn.execute(
+            `SELECT * FROM product_variants WHERE product_id = ? AND LOWER(variant_name) = LOWER(?) FOR UPDATE`,
+            [product.id, ci.selected_weight || '500g']
+          );
+          variant = variants[0];
+        }
+
+        if (!variant || variant.product_id !== product.id) {
+          throw new OrderValidationError(`Variant for "${product.name}" is unavailable.`, 400, 'VARIANT_NOT_FOUND');
+        }
+        if (!Boolean(Number(variant.is_active))) {
+          throw new OrderValidationError(
+            `Selected pack size (${variant.variant_name}) for "${product.name}" is unavailable.`,
+            400,
+            'VARIANT_INACTIVE'
+          );
+        }
+
+        const availableStock = Number(variant.stock_quantity ?? 0);
+        if (availableStock < qty) {
+          throw new OrderValidationError(
+            `Insufficient stock for ${product.name} (${variant.variant_name}). Available: ${availableStock}.`,
+            400,
+            'INSUFFICIENT_STOCK',
+            { availableStock }
+          );
+        }
+
+        const [stockUpdate] = await conn.execute(
+          `UPDATE product_variants SET stock_quantity = stock_quantity - ? WHERE id = ? AND stock_quantity >= ?`,
+          [qty, variant.id, qty]
+        );
+        if (stockUpdate.affectedRows !== 1) {
+          throw new OrderValidationError(
+            `Insufficient stock for ${product.name} (${variant.variant_name}).`,
+            400,
+            'INSUFFICIENT_STOCK'
+          );
+        }
+
+        const currentPrice = Number(variant.price);
+        const lineTotal = Number((currentPrice * qty).toFixed(2));
+        subtotal = Number((subtotal + lineTotal).toFixed(2));
+
+        snapshotItems.push({
+          product_id: product.id,
+          variant_id: Number(variant.id),
+          product_name: product.name,
+          variant_name: variant.variant_name,
+          weight: variant.variant_name,
+          quantity: qty,
+          unit_price: currentPrice,
+          total_price: lineTotal
+        });
+      }
+
+      // 3. Server-side totals calculation
+      const totals = computeServerDiscountAndShipping({ subtotal, couponCode, zone });
+      const [userRows] = await conn.execute(`SELECT email FROM users WHERE id = ?`, [numericUserId]);
+      const customerEmail = addr.email || userRows[0]?.email || 'customer@anuhomefoods.com';
+      const orderId = `AHF-${Date.now().toString().slice(-6)}${Math.floor(10 + Math.random() * 90)}`;
+      const paymentStatus = normalizedPaymentMethod === 'ONLINE' ? 'PROCESSING' : 'PENDING';
+      const orderStatus = 'PENDING_APPROVAL';
+
+      await conn.execute(
+        `INSERT INTO orders
+          (order_id, user_id, customer_name, customer_email, customer_phone, delivery_address,
+           subtotal, discount_amount, shipping_fee, total_amount, payment_method, payment_status,
+           order_status, estimated_delivery, idempotency_key)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          orderId,
+          numericUserId,
+          addr.fullName,
+          customerEmail,
+          addr.phone,
+          addr.formattedAddress,
+          subtotal,
+          totals.discountAmount,
+          totals.shippingFee,
+          totals.totalAmount,
+          normalizedPaymentMethod,
+          paymentStatus,
+          orderStatus,
+          estimatedDelivery,
+          cleanIdempotencyKey
+        ]
+      );
+
+      for (const item of snapshotItems) {
+        if (orderFailureSimulator) {
+          orderFailureSimulator('BEFORE_ORDER_ITEM_INSERT');
+        }
+        await conn.execute(
+          `INSERT INTO order_items
+            (order_id, product_id, variant_id, product_name, variant_name, weight, quantity, unit_price, total_price)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            orderId,
+            item.product_id,
+            item.variant_id,
+            item.product_name,
+            item.variant_name,
+            item.weight,
+            item.quantity,
+            item.unit_price,
+            item.total_price
+          ]
+        );
+      }
+
+      // 4. Clear active DB cart items inside transaction
+      await conn.execute(`DELETE FROM cart_items WHERE cart_id = ?`, [cart.id]);
+
+      await conn.execute(
+        `INSERT INTO notifications (user_id, order_id, type, title, message) VALUES (?, ?, ?, ?, ?)`,
+        [
+          numericUserId,
+          orderId,
+          'ORDER_PLACED',
+          `Order #${orderId} Received`,
+          `Your homemade pickle order has been placed and is pending approval (${estimatedDelivery}).`
+        ]
+      );
+
+      if (orderFailureSimulator) {
+        orderFailureSimulator('BEFORE_COMMIT');
+      }
+
+      await conn.commit();
+      committed = true;
+      createdOrderId = orderId;
+    } catch (err) {
+      if (!committed) {
+        await conn.rollback().catch(() => {});
+      }
+      if (err instanceof OrderValidationError) throw err;
+      // Handle concurrent duplicate insert via unique_user_idempotency
+      if (cleanIdempotencyKey && (err?.code === 'ER_DUP_ENTRY' || err?.errno === 1062)) {
+        const [dupOrders] = await dbPool.execute(
+          `SELECT * FROM orders WHERE user_id = ? AND idempotency_key = ? LIMIT 1`,
+          [numericUserId, cleanIdempotencyKey]
+        );
+        if (dupOrders.length > 0) {
+          const [dupItems] = await dbPool.execute(`SELECT * FROM order_items WHERE order_id = ?`, [dupOrders[0].order_id]);
+          return { duplicate: true, order: formatOrderRecord(dupOrders[0], dupItems) };
+        }
+      }
+      throw new OrderValidationError(
+        `Order creation failed and was rolled back: ${err.message}`,
+        500,
+        'ORDER_TRANSACTION_FAILED'
+      );
+    } finally {
+      conn.release();
+    }
+
+    const [savedOrders] = await dbPool.execute(`SELECT * FROM orders WHERE order_id = ?`, [createdOrderId]);
+    const [savedItems] = await dbPool.execute(`SELECT * FROM order_items WHERE order_id = ?`, [createdOrderId]);
+    return { duplicate: false, order: formatOrderRecord(savedOrders[0], savedItems) };
+  }
+
+  // In-memory transactional fallback with atomic rollback snapshot
+  if (cleanIdempotencyKey) {
+    const existing = ORDERS_DB.find(
+      o => Number(o.user_id) === numericUserId && o.idempotency_key === cleanIdempotencyKey
+    );
+    if (existing) {
+      return { duplicate: true, order: formatOrderRecord(existing, existing.items) };
+    }
+  }
+
+  const cart = CARTS_DB.find(c => Number(c.user_id) === numericUserId && c.status === 'ACTIVE');
+  if (!cart || !Array.isArray(cart.items) || cart.items.length === 0) {
+    throw new OrderValidationError('Your cart is empty.', 400, 'EMPTY_CART');
+  }
+
+  // Snapshot state for atomic rollback in memory
+  const cartItemsBackup = cart.items.map(i => ({ ...i }));
+  const stockBackup = PRODUCTS_DB.map(p => ({
+    id: p.id,
+    stock: p.stock,
+    variantStock: p.variantStock ? { ...p.variantStock } : null
+  }));
+  const ordersLenBackup = ORDERS_DB.length;
+
+  try {
+    const snapshotItems = [];
+    let subtotal = 0;
+
+    for (const ci of cart.items) {
+      const resolved = await resolveProductAndVariant({
+        productId: ci.product_id || ci.id,
+        variantId: ci.variant_id || ci.variantId || null,
+        selectedWeight: ci.selected_weight || ci.selectedWeight || '500g'
+      });
+
+      const qty = Number(ci.quantity);
+      if (!Number.isInteger(qty) || qty < 1) {
+        throw new OrderValidationError('Invalid cart item quantity.', 400, 'INVALID_QUANTITY');
+      }
+
+      if (resolved.stockQuantity < qty) {
+        throw new OrderValidationError(
+          `Insufficient stock for ${resolved.product.name} (${resolved.selectedWeight}). Available: ${resolved.stockQuantity}.`,
+          400,
+          'INSUFFICIENT_STOCK',
+          { availableStock: resolved.stockQuantity }
+        );
+      }
+
+      // Deduct stock in-memory per variant or product
+      const productObj = PRODUCTS_DB.find(p => p.id === resolved.product.id);
+      if (productObj.variantStock && productObj.variantStock[resolved.selectedWeight] !== undefined) {
+        productObj.variantStock[resolved.selectedWeight] -= qty;
+      } else {
+        productObj.stock = Number(productObj.stock ?? 0) - qty;
+      }
+
+      const lineTotal = Number((resolved.unitPrice * qty).toFixed(2));
+      subtotal = Number((subtotal + lineTotal).toFixed(2));
+
+      snapshotItems.push({
+        product_id: resolved.product.id,
+        variant_id: resolved.variant.id,
+        product_name: resolved.product.name,
+        variant_name: resolved.selectedWeight,
+        weight: resolved.selectedWeight,
+        quantity: qty,
+        unit_price: resolved.unitPrice,
+        total_price: lineTotal
+      });
+    }
+
+    const totals = computeServerDiscountAndShipping({ subtotal, couponCode, zone });
+    const userRecord = USERS_DB.find(u => Number(u.id) === numericUserId);
+    const customerEmail = addr.email || userRecord?.email || 'customer@anuhomefoods.com';
+    const orderId = `AHF-${Date.now().toString().slice(-6)}${Math.floor(10 + Math.random() * 90)}`;
+    const now = new Date().toISOString();
+
+    const newOrder = formatOrderRecord({
+      id: ORDERS_DB.length + 1,
+      order_id: orderId,
+      user_id: numericUserId,
+      customer_name: addr.fullName,
+      customer_email: customerEmail,
+      customer_phone: addr.phone,
+      delivery_address: addr.formattedAddress,
+      subtotal,
+      discount_amount: totals.discountAmount,
+      shipping_fee: totals.shippingFee,
+      total_amount: totals.totalAmount,
+      payment_method: normalizedPaymentMethod,
+      payment_status: normalizedPaymentMethod === 'ONLINE' ? 'PROCESSING' : 'PENDING',
+      order_status: 'PENDING_APPROVAL',
+      estimated_delivery: estimatedDelivery,
+      idempotency_key: cleanIdempotencyKey,
+      created_at: now,
+      updated_at: now
+    }, snapshotItems);
+
+    if (orderFailureSimulator) {
+      orderFailureSimulator('BEFORE_ORDER_PUSH');
+    }
+
+    ORDERS_DB.push(newOrder);
+
+    if (orderFailureSimulator) {
+      orderFailureSimulator('BEFORE_CART_CLEAR');
+    }
+
+    cart.items = [];
+    return { duplicate: false, order: newOrder };
+  } catch (err) {
+    // Rollback in-memory mutations
+    cart.items = cartItemsBackup;
+    for (const snap of stockBackup) {
+      const p = PRODUCTS_DB.find(prod => prod.id === snap.id);
+      if (p) {
+        p.stock = snap.stock;
+        if (snap.variantStock) p.variantStock = snap.variantStock;
+      }
+    }
+    ORDERS_DB.length = ordersLenBackup;
+
+    if (err instanceof CartValidationError) {
+      throw new OrderValidationError(err.message, err.status, err.code, { availableStock: err.availableStock });
+    }
+    if (err instanceof OrderValidationError) throw err;
+    throw new OrderValidationError(
+      `Order creation failed and was rolled back: ${err.message}`,
+      500,
+      'ORDER_TRANSACTION_FAILED'
+    );
+  }
+};
+
+export const getUserOrdersFromDb = async (userId) => {
+  const numericUserId = Number(userId);
+  if (!Number.isInteger(numericUserId) || numericUserId <= 0) {
+    throw new OrderValidationError('Authenticated user is invalid.', 401, 'UNAUTHORIZED');
+  }
+
+  if (await ensureDb()) {
+    try {
+      const [orders] = await dbPool.execute(
+        `SELECT * FROM orders WHERE user_id = ? ORDER BY created_at DESC, id DESC`,
+        [numericUserId]
+      );
+      const formatted = [];
+      for (const order of orders) {
+        const [items] = await dbPool.execute(
+          `SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC`,
+          [order.order_id]
+        );
+        formatted.push(formatOrderRecord(order, items));
+      }
+      return formatted;
+    } catch (err) {
+      console.warn('MySQL getUserOrders error:', err.message);
+    }
+  }
+
+  return ORDERS_DB
+    .filter(o => Number(o.user_id) === numericUserId)
+    .slice()
+    .reverse()
+    .map(o => formatOrderRecord(o, o.items));
+};
+
+export const getUserOrderByIdFromDb = async (userId, orderId, role = 'CUSTOMER') => {
+  const numericUserId = Number(userId);
+  const normalizedOrderId = String(orderId || '').trim();
+  if (!normalizedOrderId) {
+    throw new OrderValidationError('Order ID is required.', 400, 'INVALID_ORDER_ID');
+  }
+
+  if (await ensureDb()) {
+    try {
+      const [orders] = await dbPool.execute(`SELECT * FROM orders WHERE order_id = ?`, [normalizedOrderId]);
+      const order = orders[0];
+      if (!order) {
+        throw new OrderValidationError('Order not found.', 404, 'ORDER_NOT_FOUND');
+      }
+      if (role !== 'ADMIN' && Number(order.user_id) !== numericUserId) {
+        throw new OrderValidationError('You are not authorized to access this order.', 403, 'ORDER_FORBIDDEN');
+      }
+      const [items] = await dbPool.execute(
+        `SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC`,
+        [order.order_id]
+      );
+      return formatOrderRecord(order, items);
+    } catch (err) {
+      if (err instanceof OrderValidationError) throw err;
+      console.warn('MySQL getUserOrderById error:', err.message);
+    }
+  }
+
+  const order = ORDERS_DB.find(o => (o.order_id || o.orderId) === normalizedOrderId);
+  if (!order) {
+    throw new OrderValidationError('Order not found.', 404, 'ORDER_NOT_FOUND');
+  }
+  if (role !== 'ADMIN' && Number(order.user_id) !== numericUserId) {
+    throw new OrderValidationError('You are not authorized to access this order.', 403, 'ORDER_FORBIDDEN');
+  }
+  return formatOrderRecord(order, order.items);
+};
+
+export const cancelUserOrderInDb = async (userId, orderId, role = 'CUSTOMER') => {
+  const numericUserId = Number(userId);
+  const normalizedOrderId = String(orderId || '').trim();
+  if (!normalizedOrderId) {
+    throw new OrderValidationError('Order ID is required.', 400, 'INVALID_ORDER_ID');
+  }
+
+  if (await ensureDb()) {
+    const conn = await dbPool.getConnection();
+    let committed = false;
+    let createdOrderId = null;
+    try {
+      await conn.beginTransaction();
+      const [orders] = await conn.execute(
+        `SELECT * FROM orders WHERE order_id = ? FOR UPDATE`,
+        [normalizedOrderId]
+      );
+      const order = orders[0];
+      if (!order) {
+        throw new OrderValidationError('Order not found.', 404, 'ORDER_NOT_FOUND');
+      }
+      if (role !== 'ADMIN' && Number(order.user_id) !== numericUserId) {
+        throw new OrderValidationError('You are not authorized to cancel this order.', 403, 'ORDER_FORBIDDEN');
+      }
+      if (order.order_status === 'CANCELLED') {
+        throw new OrderValidationError('Order is already cancelled.', 400, 'ALREADY_CANCELLED');
+      }
+      if (!CANCELLABLE_ORDER_STATUSES.includes(order.order_status)) {
+        throw new OrderValidationError(
+          `Order cannot be cancelled once it is ${order.order_status}.`,
+          400,
+          'CANNOT_CANCEL_ORDER'
+        );
+      }
+
+      const [items] = await conn.execute(`SELECT * FROM order_items WHERE order_id = ?`, [order.order_id]);
+      for (const item of items) {
+        if (item.variant_id) {
+          await conn.execute(
+            `UPDATE product_variants SET stock_quantity = stock_quantity + ? WHERE id = ?`,
+            [Number(item.quantity), Number(item.variant_id)]
+          );
+        }
+      }
+
+      const nextPaymentStatus = order.payment_status === 'SUCCESS' ? 'REFUNDED' : order.payment_status;
+      await conn.execute(
+        `UPDATE orders SET order_status = 'CANCELLED', payment_status = ? WHERE order_id = ?`,
+        [nextPaymentStatus, order.order_id]
+      );
+
+      await conn.commit();
+
+      const [updatedOrders] = await dbPool.execute(`SELECT * FROM orders WHERE order_id = ?`, [order.order_id]);
+      return formatOrderRecord(updatedOrders[0], items);
+    } catch (err) {
+      await conn.rollback().catch(() => {});
+      if (err instanceof OrderValidationError) throw err;
+      throw new OrderValidationError(`Failed to cancel order: ${err.message}`, 500, 'ORDER_CANCEL_FAILED');
+    } finally {
+      conn.release();
+    }
+  }
+
+  const order = ORDERS_DB.find(o => (o.order_id || o.orderId) === normalizedOrderId);
+  if (!order) {
+    throw new OrderValidationError('Order not found.', 404, 'ORDER_NOT_FOUND');
+  }
+  if (role !== 'ADMIN' && Number(order.user_id) !== numericUserId) {
+    throw new OrderValidationError('You are not authorized to cancel this order.', 403, 'ORDER_FORBIDDEN');
+  }
+  if (order.order_status === 'CANCELLED') {
+    throw new OrderValidationError('Order is already cancelled.', 400, 'ALREADY_CANCELLED');
+  }
+  if (!CANCELLABLE_ORDER_STATUSES.includes(order.order_status)) {
+    throw new OrderValidationError(
+      `Order cannot be cancelled once it is ${order.order_status}.`,
+      400,
+      'CANNOT_CANCEL_ORDER'
+    );
+  }
+
+  // Restore stock in memory
+  for (const item of order.items || []) {
+    const p = PRODUCTS_DB.find(prod => prod.id === (item.product_id || item.productId));
+    if (p) {
+      if (p.variantStock && p.variantStock[item.weight] !== undefined) {
+        p.variantStock[item.weight] += Number(item.quantity);
+      } else {
+        p.stock = Number(p.stock ?? 0) + Number(item.quantity);
+      }
+    }
+  }
+
+  order.order_status = 'CANCELLED';
+  if (order.payment_status === 'SUCCESS') {
+    order.payment_status = 'REFUNDED';
+  }
+  order.updated_at = new Date().toISOString();
+  return formatOrderRecord(order, order.items);
+};
+
+export const adminUpdateOrderStatusInDb = async (orderId, { orderStatus = null, paymentStatus = null, estimatedDelivery = null } = {}) => {
+  const normalizedOrderId = String(orderId || '').trim();
+  if (!normalizedOrderId) {
+    throw new OrderValidationError('Order ID is required.', 400, 'INVALID_ORDER_ID');
+  }
+  if (orderStatus && !ALLOWED_ORDER_STATUSES.includes(orderStatus)) {
+    throw new OrderValidationError(`Invalid order status: ${orderStatus}`, 400, 'INVALID_ORDER_STATUS');
+  }
+  if (paymentStatus && !ALLOWED_PAYMENT_STATUSES.includes(paymentStatus)) {
+    throw new OrderValidationError(`Invalid payment status: ${paymentStatus}`, 400, 'INVALID_PAYMENT_STATUS');
+  }
+  if (!orderStatus && !paymentStatus && !estimatedDelivery) {
+    throw new OrderValidationError('No valid status fields provided to update.', 400, 'EMPTY_UPDATE');
+  }
+
+  if (await ensureDb()) {
+    try {
+      const [existingRows] = await dbPool.execute(`SELECT * FROM orders WHERE order_id = ?`, [normalizedOrderId]);
+      if (existingRows.length === 0) {
+        throw new OrderValidationError('Order not found.', 404, 'ORDER_NOT_FOUND');
+      }
+      const current = existingRows[0];
+      const nextOrderStatus = orderStatus || current.order_status;
+      const nextPaymentStatus = paymentStatus || current.payment_status;
+      const nextEstimated = estimatedDelivery || current.estimated_delivery;
+
+      await dbPool.execute(
+        `UPDATE orders SET order_status = ?, payment_status = ?, estimated_delivery = ? WHERE order_id = ?`,
+        [nextOrderStatus, nextPaymentStatus, nextEstimated, normalizedOrderId]
+      );
+      const [updatedRows] = await dbPool.execute(`SELECT * FROM orders WHERE order_id = ?`, [normalizedOrderId]);
+      const [items] = await dbPool.execute(`SELECT * FROM order_items WHERE order_id = ?`, [normalizedOrderId]);
+      return formatOrderRecord(updatedRows[0], items);
+    } catch (err) {
+      if (err instanceof OrderValidationError) throw err;
+      console.warn('MySQL adminUpdateOrderStatus error:', err.message);
+    }
+  }
+
+  const order = ORDERS_DB.find(o => (o.order_id || o.orderId) === normalizedOrderId);
+  if (!order) {
+    throw new OrderValidationError('Order not found.', 404, 'ORDER_NOT_FOUND');
+  }
+  if (orderStatus) order.order_status = orderStatus;
+  if (paymentStatus) order.payment_status = paymentStatus;
+  if (estimatedDelivery) order.estimated_delivery = estimatedDelivery;
+  order.updated_at = new Date().toISOString();
+  return formatOrderRecord(order, order.items);
+};
+
 export const saveOrder = async (orderData) => {
   if (await ensureDb()) {
     try {
@@ -1749,20 +2599,7 @@ export const getPaymentByOrderId = async (orderId) => {
   return PAYMENTS_DB.slice().reverse().find(p => p.order_id === orderId);
 };
 
-// =======================================================
-// 7. Delivery Zones Repository
-// =======================================================
-export const getDeliveryZoneByPincode = async (pincode) => {
-  if (await ensureDb()) {
-    try {
-      const [rows] = await dbPool.execute(`SELECT * FROM delivery_zones WHERE pincode = ? AND is_active = TRUE`, [pincode]);
-      if (rows.length > 0) return rows[0];
-    } catch (err) {
-      console.warn('MySQL getDeliveryZone error:', err.message);
-    }
-  }
-  return { zone_name: 'Local Andhra Delivery', pincode, delivery_fee: 50.00, estimated_hours: 48, bulk_free_delivery_threshold: 500.00 };
-};
+// Delivery zone lookup helper is defined in checkDeliveryEligibilityByPincode above.
 
 // =======================================================
 // 8. Notifications Repository

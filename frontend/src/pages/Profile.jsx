@@ -369,6 +369,21 @@ const Profile = () => {
           <ShieldCheck color="var(--pickle-green)" size={22} /> {t('profile.quickCheckout')}
         </Link>
 
+        <Link to="/orders" style={{
+          background: 'var(--white)',
+          padding: '20px',
+          borderRadius: '10px',
+          boxShadow: 'var(--shadow-sm)',
+          display: 'flex',
+          alignItems: 'center',
+          gap: '12px',
+          textDecoration: 'none',
+          color: 'var(--dark-brown)',
+          fontWeight: 700
+        }}>
+          <ShoppingBag color="var(--chili-red)" size={22} /> {t('profile.quickOrders')}
+        </Link>
+
         {isAdminUser(user) && (
           <Link to="/admin/dashboard" style={{
             background: 'var(--white)',

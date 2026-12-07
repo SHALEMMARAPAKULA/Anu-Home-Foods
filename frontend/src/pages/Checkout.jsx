@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
-import { CheckCircle2, CreditCard } from 'lucide-react';
+import { ShieldCheck, CheckCircle2, CreditCard, Truck } from 'lucide-react';
 import { useCart } from '../context/CartContext';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
@@ -8,10 +8,21 @@ import Loading from '../components/Loading';
 import api from '../services/api';
 import '../styles/checkout.css';
 
+const createCheckoutIdempotencyKey = () => {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `chk-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+};
+
 const Checkout = () => {
-  const { cartItems, cartLoading, coupon, subtotal, discountAmount, shippingFee, grandTotal, clearCart } = useCart();
-  const { user } = useAuth();
+  const { cartItems, cartLoading, coupon, subtotal, discountAmount, refreshCart } = useCart();
+  const { user, token } = useAuth();
   const { t, getLocalizedProduct } = useLanguage();
+
+  const idempotencyKeyRef = useRef(createCheckoutIdempotencyKey());
+  const [deliveryZone, setDeliveryZone] = useState(null);
+  const [deliveryError, setDeliveryError] = useState(null);
 
   const [formData, setFormData] = useState({
     fullName: user?.name || user?.full_name || '',
@@ -39,30 +50,70 @@ const Checkout = () => {
   const [orderSuccess, setOrderSuccess] = useState(null);
   const [orderError, setOrderError] = useState(null);
 
+  // Compute preview shipping & total matching server formula (backend computes authoritative values)
+  const afterDiscount = Math.max(0, subtotal - discountAmount);
+  const threshold = Number(deliveryZone?.bulk_free_delivery_threshold ?? 500);
+  const baseZoneFee = Number(deliveryZone?.delivery_fee ?? 50);
+  const computedShippingFee = coupon === 'FREESHIP' || afterDiscount === 0 || afterDiscount >= threshold ? 0 : baseZoneFee;
+  const computedGrandTotal = Math.max(0, afterDiscount + computedShippingFee);
+
+  // Check delivery eligibility whenever a 6-digit pincode is entered
+  useEffect(() => {
+    const pin = String(formData.pincode || '').trim();
+    if (!/^\d{6}$/.test(pin)) {
+      setDeliveryZone(null);
+      setDeliveryError(null);
+      return;
+    }
+
+    let cancelled = false;
+    const checkZone = async () => {
+      const res = await api.checkDeliveryEligibility(pin, token);
+      if (cancelled) return;
+      if (res && res.success && res.data) {
+        setDeliveryZone(res.data);
+        setDeliveryError(null);
+      } else {
+        setDeliveryZone(null);
+        setDeliveryError(res?.message || null);
+      }
+    };
+    checkZone();
+    return () => {
+      cancelled = true;
+    };
+  }, [formData.pincode, token]);
+
   const handleInputChange = (e) => {
     setFormData({ ...formData, [e.target.name]: e.target.value });
   };
 
   const handlePlaceOrder = async (e) => {
     e.preventDefault();
+    if (isSubmitting) return;
     setIsSubmitting(true);
     setOrderError(null);
 
     const orderPayload = {
-      customer: formData,
-      items: cartItems.map(item => ({
-        productId: item.productId || item.id,
-        variantId: item.variantId || null,
-        selectedWeight: item.selectedWeight,
-        quantity: item.quantity
-      })),
-      couponCode: coupon
+      customer: {
+        fullName: formData.fullName,
+        email: formData.email,
+        phone: formData.phone,
+        address: formData.address,
+        city: formData.city,
+        state: formData.state,
+        pincode: formData.pincode
+      },
+      paymentMethod: formData.paymentMethod === 'online' ? 'ONLINE' : 'COD',
+      couponCode: coupon || undefined,
+      idempotencyKey: idempotencyKeyRef.current
     };
 
-    const res = await api.placeOrder(orderPayload);
+    const res = await api.placeOrder(orderPayload, token, idempotencyKeyRef.current);
     if (res && res.success) {
       setOrderSuccess(res);
-      await clearCart();
+      idempotencyKeyRef.current = createCheckoutIdempotencyKey();
+      await refreshCart();
     } else {
       setOrderError(res?.message || t('checkout.orderError'));
     }
@@ -70,22 +121,41 @@ const Checkout = () => {
   };
 
   if (orderSuccess) {
+    const placedOrder = orderSuccess.data;
     return (
-      <div className="container" style={{ padding: '80px 20px', maxWidth: '600px', textAlign: 'center' }}>
+      <div className="container" style={{ padding: '80px 20px', maxWidth: '640px', textAlign: 'center' }}>
         <div style={{ background: 'var(--white)', padding: '50px 30px', borderRadius: 'var(--border-radius-lg)', border: '2px solid var(--pickle-green)', boxShadow: 'var(--shadow-md)' }}>
           <CheckCircle2 size={64} color="var(--pickle-green)" style={{ margin: '0 auto 20px auto' }} />
           <h1 style={{ fontFamily: 'var(--font-heading)', fontSize: '2.4rem', color: 'var(--dark-brown)', marginBottom: '10px' }}>
             {t('checkout.successTitle')}
           </h1>
-          <p style={{ fontSize: '1.1rem', color: 'var(--pickle-green)', fontWeight: 700, marginBottom: '20px' }}>
+          <p style={{ fontSize: '1.1rem', color: 'var(--pickle-green)', fontWeight: 700, marginBottom: '10px' }}>
             {t('checkout.orderIdLabel')} {orderSuccess.orderId}
           </p>
+          {placedOrder && (
+            <div style={{ display: 'flex', justifyContent: 'center', gap: '12px', flexWrap: 'wrap', marginBottom: '18px', fontSize: '0.88rem' }}>
+              <span style={{ background: '#f5efe6', padding: '5px 12px', borderRadius: '999px', fontWeight: 700, color: 'var(--dark-brown)' }}>
+                {t('orders.statusLabel')}: {placedOrder.order_status}
+              </span>
+              <span style={{ background: '#f5efe6', padding: '5px 12px', borderRadius: '999px', fontWeight: 700, color: 'var(--dark-brown)' }}>
+                {t('orders.paymentLabel')}: {placedOrder.payment_method} ({placedOrder.payment_status})
+              </span>
+              <span style={{ background: '#eef7ed', padding: '5px 12px', borderRadius: '999px', fontWeight: 700, color: 'var(--pickle-green)' }}>
+                {t('checkout.grandTotal')} ₹{placedOrder.total_amount}
+              </span>
+            </div>
+          )}
           <p style={{ color: '#665a4e', marginBottom: '30px', lineHeight: '1.7' }}>
             {t('checkout.successMessage')}
           </p>
-          <Link to="/" className="btn-primary-gradient" style={{ padding: '14px 34px', borderRadius: 'var(--border-radius-pill)' }}>
-            {t('checkout.returnHome')}
-          </Link>
+          <div style={{ display: 'flex', justifyContent: 'center', gap: '14px', flexWrap: 'wrap' }}>
+            <Link to="/orders" className="btn-primary-gradient" style={{ padding: '14px 30px', borderRadius: 'var(--border-radius-pill)' }}>
+              {t('checkout.viewOrders')}
+            </Link>
+            <Link to="/" className="btn-secondary-outline" style={{ padding: '14px 28px', borderRadius: 'var(--border-radius-pill)' }}>
+              {t('checkout.returnHome')}
+            </Link>
+          </div>
         </div>
       </div>
     );
@@ -231,6 +301,16 @@ const Checkout = () => {
                 onChange={handleInputChange}
                 className="form-input"
               />
+              {deliveryZone && (
+                <p style={{ fontSize: '0.82rem', color: 'var(--pickle-green)', marginTop: '6px', fontWeight: 600 }}>
+                  ✓ {deliveryZone.zone_name} — {deliveryZone.estimated_hours}h delivery ({deliveryZone.delivery_fee === 0 ? t('common.free') : `₹${deliveryZone.delivery_fee}, free over ₹${deliveryZone.bulk_free_delivery_threshold}`})
+                </p>
+              )}
+              {deliveryError && (
+                <p role="alert" style={{ fontSize: '0.82rem', color: '#9b1c1c', marginTop: '6px', fontWeight: 600 }}>
+                  {deliveryError}
+                </p>
+              )}
             </div>
 
             {/* Payment Method Section */}
@@ -309,12 +389,12 @@ const Checkout = () => {
 
             <div className="summary-row">
               <span>{t('checkout.shippingFee')}</span>
-              <span>{shippingFee === 0 ? t('common.free') : `₹${shippingFee}`}</span>
+              <span>{computedShippingFee === 0 ? t('common.free') : `₹${computedShippingFee}`}</span>
             </div>
 
             <div className="summary-row total-row">
               <span>{t('checkout.grandTotal')}</span>
-              <span>₹{grandTotal}</span>
+              <span>₹{computedGrandTotal}</span>
             </div>
 
             {orderError && (
