@@ -402,6 +402,16 @@ export const TRANSLATIONS = {
       activeAdminNotice: 'An active admin session is already signed in for',
       continueDashboard: 'Continue to Dashboard →',
       backToStore: '← Back to Storefront'
+    },
+    notifications: {
+      bellTitle: 'Order Notifications',
+      title: 'Notifications',
+      unreadLabel: 'unread updates',
+      markRead: 'Mark as Read',
+      markAllRead: 'Mark All Read',
+      viewAll: 'View All Notifications →',
+      emptyTitle: 'No Notifications Yet',
+      emptyMessage: 'Order status updates will appear here as your pickles are prepared and delivered.'
     }
   },
 
@@ -798,6 +808,16 @@ export const TRANSLATIONS = {
       activeAdminNotice: 'ఈ అడ్మిన్ ఖాతా ఇప్పటికే లాగిన్ అయి ఉంది:',
       continueDashboard: 'డాష్‌బోర్డ్‌కు వెళ్ళండి →',
       backToStore: '← స్టోర్‌కు తిరిగి వెళ్ళండి'
+    },
+    notifications: {
+      bellTitle: 'ఆర్డర్ నోటిఫికేషన్లు',
+      title: 'నోటిఫికేషన్లు',
+      unreadLabel: 'చదవని అప్‌డేట్లు',
+      markRead: 'చదివినట్లు గుర్తించు',
+      markAllRead: 'అన్నీ చదివినట్లు గుర్తించు',
+      viewAll: 'అన్ని నోటిఫికేషన్లు చూడండి →',
+      emptyTitle: 'ఇంకా నోటిఫికేషన్లు లేవు',
+      emptyMessage: 'మీ ఆర్డర్ స్థితి అప్‌డేట్లు ఇక్కడ కనిపిస్తాయి.'
     }
   }
 };

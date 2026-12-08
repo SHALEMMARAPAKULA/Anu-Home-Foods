@@ -5,6 +5,10 @@
 
 import mysql from 'mysql2/promise';
 import dotenv from 'dotenv';
+import {
+  buildOrderStatusNotification,
+  dispatchExternalNotificationChannels
+} from '../services/notificationService.js';
 
 dotenv.config();
 
@@ -277,6 +281,7 @@ let lastAttemptAt = 0;
 let lastLoggedReason = null;
 let cartSchemaChecked = false;
 let orderSchemaChecked = false;
+let notificationSchemaChecked = false;
 let catalogSyncedToDb = false;
 
 const syncCatalogToDb = async (conn) => {
@@ -396,9 +401,10 @@ const initDbPool = async () => {
     lastLoggedReason = null;
     console.log('✅ MySQL Database Connected successfully');
 
-    if (!cartSchemaChecked || !orderSchemaChecked) {
+    if (!cartSchemaChecked || !orderSchemaChecked || !notificationSchemaChecked) {
       cartSchemaChecked = true;
       orderSchemaChecked = true;
+      notificationSchemaChecked = true;
       try {
         // Fast metadata check via INFORMATION_SCHEMA so warm/existing schemas avoid 5+ cold-start ALTER queries
         const [cols] = await conn.execute(
@@ -406,7 +412,8 @@ const initDbPool = async () => {
            FROM INFORMATION_SCHEMA.COLUMNS
            WHERE TABLE_SCHEMA = DATABASE()
              AND ((TABLE_NAME = 'cart_items' AND COLUMN_NAME = 'selected_weight')
-               OR (TABLE_NAME = 'orders' AND COLUMN_NAME IN ('order_status', 'idempotency_key', 'delivery_zone', 'delivery_pincode', 'estimated_delivery_hours')))`
+               OR (TABLE_NAME = 'orders' AND COLUMN_NAME IN ('order_status', 'idempotency_key', 'delivery_zone', 'delivery_pincode', 'estimated_delivery_hours'))
+               OR (TABLE_NAME = 'notifications' AND COLUMN_NAME = 'event_key'))`
         );
         const hasCartWeight = cols.some(c => c.TABLE_NAME === 'cart_items' && c.COLUMN_NAME === 'selected_weight');
         const orderStatusCol = cols.find(c => c.TABLE_NAME === 'orders' && c.COLUMN_NAME === 'order_status');
@@ -414,6 +421,7 @@ const initDbPool = async () => {
         const hasDeliveryZone = cols.some(c => c.TABLE_NAME === 'orders' && c.COLUMN_NAME === 'delivery_zone');
         const hasDeliveryPin = cols.some(c => c.TABLE_NAME === 'orders' && c.COLUMN_NAME === 'delivery_pincode');
         const hasEstHours = cols.some(c => c.TABLE_NAME === 'orders' && c.COLUMN_NAME === 'estimated_delivery_hours');
+        const hasNotifEventKey = cols.some(c => c.TABLE_NAME === 'notifications' && c.COLUMN_NAME === 'event_key');
 
         if (!hasCartWeight) {
           await conn.execute(`ALTER TABLE cart_items ADD COLUMN selected_weight VARCHAR(20) DEFAULT '500g'`).catch(() => {});
@@ -439,6 +447,9 @@ const initDbPool = async () => {
         }
         if (!hasEstHours) {
           await conn.execute(`ALTER TABLE orders ADD COLUMN estimated_delivery_hours INT DEFAULT 48`).catch(() => {});
+        }
+        if (!hasNotifEventKey) {
+          await conn.execute(`ALTER TABLE notifications ADD COLUMN event_key VARCHAR(120) NULL UNIQUE`).catch(() => {});
         }
       } catch {
         // schema migration check already completed or handled manually
@@ -2080,17 +2091,6 @@ export const createOrderFromUserCartInDb = async (userId, {
       // 4. Clear active DB cart items inside transaction
       await conn.execute(`DELETE FROM cart_items WHERE cart_id = ?`, [cart.id]);
 
-      await conn.execute(
-        `INSERT INTO notifications (user_id, order_id, type, title, message) VALUES (?, ?, ?, ?, ?)`,
-        [
-          numericUserId,
-          orderId,
-          'ORDER_PLACED',
-          `Order #${orderId} Received`,
-          `Your homemade pickle order has been placed and is pending approval (${estimatedDelivery}).`
-        ]
-      );
-
       if (orderFailureSimulator) {
         orderFailureSimulator('BEFORE_COMMIT');
       }
@@ -2125,7 +2125,9 @@ export const createOrderFromUserCartInDb = async (userId, {
 
     const [savedOrders] = await dbPool.execute(`SELECT * FROM orders WHERE order_id = ?`, [createdOrderId]);
     const [savedItems] = await dbPool.execute(`SELECT * FROM order_items WHERE order_id = ?`, [createdOrderId]);
-    return { duplicate: false, order: formatOrderRecord(savedOrders[0], savedItems) };
+    const formattedOrder = formatOrderRecord(savedOrders[0], savedItems);
+    await notifyOrderStatusEvent(formattedOrder, 'PENDING_APPROVAL');
+    return { duplicate: false, order: formattedOrder };
   }
 
   // In-memory transactional fallback with atomic rollback snapshot
@@ -2241,6 +2243,7 @@ export const createOrderFromUserCartInDb = async (userId, {
     }
 
     cart.items = [];
+    await notifyOrderStatusEvent(newOrder, 'PENDING_APPROVAL');
     return { duplicate: false, order: newOrder };
   } catch (err) {
     // Rollback in-memory mutations
@@ -2391,7 +2394,9 @@ export const cancelUserOrderInDb = async (userId, orderId, role = 'CUSTOMER') =>
       await conn.commit();
 
       const [updatedOrders] = await dbPool.execute(`SELECT * FROM orders WHERE order_id = ?`, [order.order_id]);
-      return formatOrderRecord(updatedOrders[0], items);
+      const formatted = formatOrderRecord(updatedOrders[0], items);
+      await notifyOrderStatusEvent(formatted, 'CANCELLED');
+      return formatted;
     } catch (err) {
       await conn.rollback().catch(() => {});
       if (err instanceof OrderValidationError) throw err;
@@ -2436,7 +2441,9 @@ export const cancelUserOrderInDb = async (userId, orderId, role = 'CUSTOMER') =>
     order.payment_status = 'REFUNDED';
   }
   order.updated_at = new Date().toISOString();
-  return formatOrderRecord(order, order.items);
+  const formattedCancelled = formatOrderRecord(order, order.items);
+  await notifyOrderStatusEvent(formattedCancelled, 'CANCELLED');
+  return formattedCancelled;
 };
 
 export const adminUpdateOrderStatusInDb = async (orderId, { orderStatus = null, paymentStatus = null, estimatedDelivery = null } = {}) => {
@@ -2491,7 +2498,11 @@ export const adminUpdateOrderStatusInDb = async (orderId, { orderStatus = null, 
       await conn.commit();
 
       const [updatedRows] = await dbPool.execute(`SELECT * FROM orders WHERE order_id = ?`, [normalizedOrderId]);
-      return formatOrderRecord(updatedRows[0], items);
+      const formatted = formatOrderRecord(updatedRows[0], items);
+      if (orderStatus) {
+        await notifyOrderStatusEvent(formatted, nextOrderStatus);
+      }
+      return formatted;
     } catch (err) {
       await conn.rollback().catch(() => {});
       if (err instanceof OrderValidationError) throw err;
@@ -2525,7 +2536,11 @@ export const adminUpdateOrderStatusInDb = async (orderId, { orderStatus = null, 
   if (paymentStatus) order.payment_status = paymentStatus;
   if (estimatedDelivery) order.estimated_delivery = estimatedDelivery;
   order.updated_at = new Date().toISOString();
-  return formatOrderRecord(order, order.items);
+  const formattedAdminUpdated = formatOrderRecord(order, order.items);
+  if (orderStatus) {
+    await notifyOrderStatusEvent(formattedAdminUpdated, orderStatus);
+  }
+  return formattedAdminUpdated;
 };
 
 export const saveOrder = async (orderData) => {
@@ -2783,34 +2798,211 @@ export const getPaymentByOrderId = async (orderId) => {
 // Delivery zone lookup helper is defined in checkDeliveryEligibilityByPincode above.
 
 // =======================================================
-// 8. Notifications Repository
+// 8. Notifications Repository (Idempotent + Ownership-Protected)
 // =======================================================
+export class NotificationValidationError extends Error {
+  constructor(message, status = 400, code = 'NOTIFICATION_ERROR') {
+    super(message);
+    this.name = 'NotificationValidationError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+let nextInMemoryNotificationId = 1;
+
+const formatNotificationRecord = (row) => ({
+  id: Number(row.id),
+  user_id: Number(row.user_id),
+  order_id: row.order_id || null,
+  type: row.type,
+  title: row.title,
+  message: row.message,
+  is_read: Boolean(Number(row.is_read)),
+  event_key: row.event_key || null,
+  created_at: row.created_at || new Date().toISOString()
+});
+
 export const getUserNotificationsFromDb = async (userId) => {
+  const numericUserId = Number(userId);
+  if (!Number.isInteger(numericUserId) || numericUserId <= 0) {
+    throw new NotificationValidationError('Authenticated user is invalid.', 401, 'UNAUTHORIZED');
+  }
+
+  let items = [];
   if (await ensureDb()) {
     try {
-      const [rows] = await dbPool.execute(`SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC`, [userId]);
-      return rows;
+      const [rows] = await dbPool.execute(
+        `SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC, id DESC`,
+        [numericUserId]
+      );
+      items = rows.map(formatNotificationRecord);
+      const unreadCount = items.filter(n => !n.is_read).length;
+      return { notifications: items, unreadCount };
     } catch (err) {
       console.warn('MySQL getNotifications error:', err.message);
     }
   }
-  return NOTIFICATIONS_DB.filter(n => n.user_id === userId);
+
+  items = NOTIFICATIONS_DB
+    .filter(n => Number(n.user_id) === numericUserId)
+    .slice()
+    .reverse()
+    .map(formatNotificationRecord);
+  const unreadCount = items.filter(n => !n.is_read).length;
+  return { notifications: items, unreadCount };
 };
 
 export const createNotificationInDb = async (notificationData) => {
+  const numericUserId = Number(notificationData.user_id);
+  if (!Number.isInteger(numericUserId) || numericUserId <= 0) {
+    return { duplicate: false, skipped: true };
+  }
+
+  const eventKey = notificationData.event_key || null;
+
   if (await ensureDb()) {
     try {
-      await dbPool.execute(
-        `INSERT INTO notifications (user_id, order_id, type, title, message) VALUES (?, ?, ?, ?, ?)`,
-        [notificationData.user_id, notificationData.order_id || null, notificationData.type, notificationData.title, notificationData.message]
+      const [res] = await dbPool.execute(
+        `INSERT INTO notifications (user_id, order_id, type, title, message, event_key, is_read)
+         VALUES (?, ?, ?, ?, ?, ?, FALSE)`,
+        [
+          numericUserId,
+          notificationData.order_id || null,
+          notificationData.type,
+          notificationData.title,
+          notificationData.message,
+          eventKey
+        ]
       );
-      return notificationData;
+      const [rows] = await dbPool.execute(`SELECT * FROM notifications WHERE id = ?`, [res.insertId]);
+      return {
+        duplicate: false,
+        notification: formatNotificationRecord(rows[0] || { id: res.insertId, ...notificationData, is_read: false })
+      };
     } catch (err) {
+      if (err?.code === 'ER_DUP_ENTRY' || err?.errno === 1062) {
+        return { duplicate: true };
+      }
       console.warn('MySQL createNotification error:', err.message);
     }
   }
-  NOTIFICATIONS_DB.push(notificationData);
-  return notificationData;
+
+  // In-memory idempotent check
+  if (eventKey) {
+    const existing = NOTIFICATIONS_DB.find(n => n.event_key === eventKey);
+    if (existing) {
+      return { duplicate: true, notification: formatNotificationRecord(existing) };
+    }
+  }
+
+  const created = {
+    id: nextInMemoryNotificationId++,
+    user_id: numericUserId,
+    order_id: notificationData.order_id || null,
+    type: notificationData.type,
+    title: notificationData.title,
+    message: notificationData.message,
+    event_key: eventKey,
+    is_read: false,
+    created_at: new Date().toISOString()
+  };
+  NOTIFICATIONS_DB.push(created);
+  return { duplicate: false, notification: formatNotificationRecord(created) };
+};
+
+export const notifyOrderStatusEvent = async (order, orderStatus) => {
+  if (!order?.user_id || !order?.order_id) return { skipped: true };
+  const payload = buildOrderStatusNotification({
+    userId: order.user_id,
+    orderId: order.order_id,
+    orderStatus
+  });
+  if (!payload) return { skipped: true };
+
+  const created = await createNotificationInDb(payload);
+  if (created.duplicate || created.skipped) {
+    return { duplicate: Boolean(created.duplicate), dispatched: false };
+  }
+
+  await dispatchExternalNotificationChannels({
+    toEmail: order.customer_email,
+    customerName: order.customer_name,
+    orderId: order.order_id,
+    title: payload.title,
+    message: payload.message,
+    orderStatus
+  });
+
+  return { duplicate: false, dispatched: true, notification: created.notification };
+};
+
+export const markNotificationAsReadInDb = async (userId, notificationId) => {
+  const numericUserId = Number(userId);
+  const numericId = Number(notificationId);
+  if (!Number.isInteger(numericId) || numericId <= 0) {
+    throw new NotificationValidationError('Invalid notification ID.', 400, 'INVALID_NOTIFICATION_ID');
+  }
+
+  if (await ensureDb()) {
+    try {
+      const [rows] = await dbPool.execute(`SELECT * FROM notifications WHERE id = ?`, [numericId]);
+      const row = rows[0];
+      if (!row) {
+        throw new NotificationValidationError('Notification not found.', 404, 'NOTIFICATION_NOT_FOUND');
+      }
+      if (Number(row.user_id) !== numericUserId) {
+        throw new NotificationValidationError('You are not authorized to access this notification.', 403, 'NOTIFICATION_FORBIDDEN');
+      }
+      await dbPool.execute(`UPDATE notifications SET is_read = TRUE WHERE id = ? AND user_id = ?`, [numericId, numericUserId]);
+      const [updatedRows] = await dbPool.execute(`SELECT * FROM notifications WHERE id = ?`, [numericId]);
+      const listState = await getUserNotificationsFromDb(numericUserId);
+      return {
+        notification: formatNotificationRecord(updatedRows[0]),
+        unreadCount: listState.unreadCount
+      };
+    } catch (err) {
+      if (err instanceof NotificationValidationError) throw err;
+      console.warn('MySQL markNotificationAsRead error:', err.message);
+    }
+  }
+
+  const item = NOTIFICATIONS_DB.find(n => Number(n.id) === numericId);
+  if (!item) {
+    throw new NotificationValidationError('Notification not found.', 404, 'NOTIFICATION_NOT_FOUND');
+  }
+  if (Number(item.user_id) !== numericUserId) {
+    throw new NotificationValidationError('You are not authorized to access this notification.', 403, 'NOTIFICATION_FORBIDDEN');
+  }
+  item.is_read = true;
+  const listState = await getUserNotificationsFromDb(numericUserId);
+  return {
+    notification: formatNotificationRecord(item),
+    unreadCount: listState.unreadCount
+  };
+};
+
+export const markAllNotificationsAsReadInDb = async (userId) => {
+  const numericUserId = Number(userId);
+  if (!Number.isInteger(numericUserId) || numericUserId <= 0) {
+    throw new NotificationValidationError('Authenticated user is invalid.', 401, 'UNAUTHORIZED');
+  }
+
+  if (await ensureDb()) {
+    try {
+      await dbPool.execute(`UPDATE notifications SET is_read = TRUE WHERE user_id = ? AND is_read = FALSE`, [numericUserId]);
+      return await getUserNotificationsFromDb(numericUserId);
+    } catch (err) {
+      console.warn('MySQL markAllNotificationsAsRead error:', err.message);
+    }
+  }
+
+  for (const n of NOTIFICATIONS_DB) {
+    if (Number(n.user_id) === numericUserId) {
+      n.is_read = true;
+    }
+  }
+  return await getUserNotificationsFromDb(numericUserId);
 };
 
 // =======================================================
