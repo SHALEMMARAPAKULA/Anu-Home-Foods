@@ -1,5 +1,6 @@
 import {
   OrderValidationError,
+  getActiveDeliveryZonesFromDb,
   checkDeliveryEligibilityByPincode,
   createOrderFromUserCartInDb,
   getUserOrdersFromDb,
@@ -87,12 +88,22 @@ export const cancelOrder = async (req, res) => {
   }
 };
 
-// GET /api/orders/delivery-eligibility/:pincode - Check delivery coverage and fee
+// GET /api/orders/delivery-eligibility/:pincode - Check delivery coverage, fee, and ETA
 export const checkDeliveryEligibility = async (req, res) => {
   try {
     const zone = await checkDeliveryEligibilityByPincode(req.params.pincode);
     return res.json({ success: true, data: zone });
   } catch (err) {
     return handleOrderError(res, err, 'Failed to check delivery eligibility.');
+  }
+};
+
+// GET /api/orders/delivery-zones - List currently active local delivery zones
+export const getActiveDeliveryZones = async (req, res) => {
+  try {
+    const zones = await getActiveDeliveryZonesFromDb();
+    return res.json({ success: true, count: zones.length, data: zones });
+  } catch (err) {
+    return handleOrderError(res, err, 'Failed to load delivery zones.');
   }
 };

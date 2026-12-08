@@ -172,6 +172,7 @@ const Orders = () => {
                     <div style={{ fontSize: '0.85rem', color: '#665a4e' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                         <Truck size={15} color="var(--pickle-green)" /> {order.delivery_address}
+                        {order.delivery_zone ? ` (${order.delivery_zone})` : ''}
                       </div>
                       {order.estimated_delivery && (
                         <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '4px', color: 'var(--pickle-green)', fontWeight: 600 }}>

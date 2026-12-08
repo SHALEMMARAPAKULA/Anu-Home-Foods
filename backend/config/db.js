@@ -283,6 +283,18 @@ const syncCatalogToDb = async (conn) => {
   if (catalogSyncedToDb) return;
   catalogSyncedToDb = true;
   try {
+    // Seed initial delivery zones once if table is empty (admin edits persist cleanly)
+    const [[{ zcnt }]] = await conn.execute(`SELECT COUNT(*) AS zcnt FROM delivery_zones`);
+    if (zcnt === 0) {
+      for (const z of DELIVERY_ZONES_DB) {
+        await conn.execute(
+          `INSERT IGNORE INTO delivery_zones (zone_name, pincode, delivery_fee, estimated_hours, bulk_free_delivery_threshold, is_active)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+          [z.zone_name, z.pincode, z.delivery_fee, z.estimated_hours, z.bulk_free_delivery_threshold, z.is_active ? 1 : 0]
+        );
+      }
+    }
+
     // Fast check: skip 32 round-trip inserts on serverless cold starts when catalog is already synced
     const [existingFish] = await conn.execute(
       `SELECT id FROM product_variants WHERE product_id = 'spicy-fish-pickle' LIMIT 1`
@@ -394,11 +406,14 @@ const initDbPool = async () => {
            FROM INFORMATION_SCHEMA.COLUMNS
            WHERE TABLE_SCHEMA = DATABASE()
              AND ((TABLE_NAME = 'cart_items' AND COLUMN_NAME = 'selected_weight')
-               OR (TABLE_NAME = 'orders' AND COLUMN_NAME IN ('order_status', 'idempotency_key')))`
+               OR (TABLE_NAME = 'orders' AND COLUMN_NAME IN ('order_status', 'idempotency_key', 'delivery_zone', 'delivery_pincode', 'estimated_delivery_hours')))`
         );
         const hasCartWeight = cols.some(c => c.TABLE_NAME === 'cart_items' && c.COLUMN_NAME === 'selected_weight');
         const orderStatusCol = cols.find(c => c.TABLE_NAME === 'orders' && c.COLUMN_NAME === 'order_status');
         const hasIdemCol = cols.some(c => c.TABLE_NAME === 'orders' && c.COLUMN_NAME === 'idempotency_key');
+        const hasDeliveryZone = cols.some(c => c.TABLE_NAME === 'orders' && c.COLUMN_NAME === 'delivery_zone');
+        const hasDeliveryPin = cols.some(c => c.TABLE_NAME === 'orders' && c.COLUMN_NAME === 'delivery_pincode');
+        const hasEstHours = cols.some(c => c.TABLE_NAME === 'orders' && c.COLUMN_NAME === 'estimated_delivery_hours');
 
         if (!hasCartWeight) {
           await conn.execute(`ALTER TABLE cart_items ADD COLUMN selected_weight VARCHAR(20) DEFAULT '500g'`).catch(() => {});
@@ -415,6 +430,15 @@ const initDbPool = async () => {
         if (!hasIdemCol) {
           await conn.execute(`ALTER TABLE orders ADD COLUMN idempotency_key VARCHAR(120) DEFAULT NULL`).catch(() => {});
           await conn.execute(`ALTER TABLE orders ADD UNIQUE KEY unique_user_idempotency (user_id, idempotency_key)`).catch(() => {});
+        }
+        if (!hasDeliveryZone) {
+          await conn.execute(`ALTER TABLE orders ADD COLUMN delivery_zone VARCHAR(100) DEFAULT NULL`).catch(() => {});
+        }
+        if (!hasDeliveryPin) {
+          await conn.execute(`ALTER TABLE orders ADD COLUMN delivery_pincode VARCHAR(20) DEFAULT NULL`).catch(() => {});
+        }
+        if (!hasEstHours) {
+          await conn.execute(`ALTER TABLE orders ADD COLUMN estimated_delivery_hours INT DEFAULT 48`).catch(() => {});
         }
       } catch {
         // schema migration check already completed or handled manually
@@ -1691,6 +1715,11 @@ const formatOrderRecord = (order, items = []) => {
     payment_method: order.payment_method || 'COD',
     payment_status: order.payment_status || 'PENDING',
     order_status: order.order_status || 'PENDING_APPROVAL',
+    delivery_zone: order.delivery_zone || null,
+    delivery_pincode: order.delivery_pincode || null,
+    estimated_delivery_hours: order.estimated_delivery_hours !== undefined && order.estimated_delivery_hours !== null
+      ? Number(order.estimated_delivery_hours)
+      : null,
     estimated_delivery: order.estimated_delivery || null,
     idempotency_key: order.idempotency_key || null,
     items: mappedItems,
@@ -1712,15 +1741,18 @@ const computeServerDiscountAndShipping = ({ subtotal, couponCode, zone }) => {
   }
 
   const afterDiscount = Math.max(0, Number((subtotal - discountAmount).toFixed(2)));
-  const threshold = Number(zone.bulk_free_delivery_threshold ?? 500);
-  const baseFee = Number(zone.delivery_fee ?? 50);
-  const shippingFee = forceFreeShipping || afterDiscount === 0 || afterDiscount >= threshold ? 0 : baseFee;
+  // Do not hard-code threshold or delivery fee: read directly from configured delivery_zones record
+  const threshold = Number(zone.bulk_free_delivery_threshold);
+  const baseFee = Number(zone.delivery_fee);
+  const qualifiesBulkFree = Number.isFinite(threshold) && subtotal >= threshold;
+  const shippingFee = forceFreeShipping || subtotal === 0 || qualifiesBulkFree ? 0 : baseFee;
   const totalAmount = Number((afterDiscount + shippingFee).toFixed(2));
 
   return {
     coupon: cleanCoupon || null,
     discountAmount: Number(discountAmount.toFixed(2)),
     shippingFee: Number(shippingFee.toFixed(2)),
+    bulkFreeApplied: qualifiesBulkFree && baseFee > 0,
     totalAmount
   };
 };
@@ -1757,6 +1789,36 @@ const buildValidatedAddressPayload = (customer = {}) => {
   };
 };
 
+export const getActiveDeliveryZonesFromDb = async () => {
+  if (await ensureDb()) {
+    try {
+      const [rows] = await dbPool.execute(
+        `SELECT id, zone_name, pincode, delivery_fee, estimated_hours, bulk_free_delivery_threshold FROM delivery_zones WHERE is_active = TRUE ORDER BY zone_name ASC`
+      );
+      return rows.map(z => ({
+        id: Number(z.id),
+        zone_name: z.zone_name,
+        pincode: z.pincode,
+        delivery_fee: Number(z.delivery_fee),
+        estimated_hours: Number(z.estimated_hours),
+        bulk_free_delivery_threshold: Number(z.bulk_free_delivery_threshold)
+      }));
+    } catch (err) {
+      console.warn('MySQL getActiveDeliveryZones error:', err.message);
+    }
+  }
+  return DELIVERY_ZONES_DB
+    .filter(z => z.is_active)
+    .map(z => ({
+      id: z.id,
+      zone_name: z.zone_name,
+      pincode: z.pincode,
+      delivery_fee: Number(z.delivery_fee),
+      estimated_hours: Number(z.estimated_hours),
+      bulk_free_delivery_threshold: Number(z.bulk_free_delivery_threshold)
+    }));
+};
+
 export const checkDeliveryEligibilityByPincode = async (rawPincode) => {
   const pincode = String(rawPincode || '').trim();
   if (!/^\d{6}$/.test(pincode) || pincode === '000000') {
@@ -1766,24 +1828,22 @@ export const checkDeliveryEligibilityByPincode = async (rawPincode) => {
   if (await ensureDb()) {
     try {
       const [rows] = await dbPool.execute(`SELECT * FROM delivery_zones WHERE pincode = ?`, [pincode]);
-      if (rows.length > 0) {
-        const zone = rows[0];
-        if (!Boolean(Number(zone.is_active))) {
-          throw new OrderValidationError(
-            `Delivery is currently unavailable for pincode ${pincode}.`,
-            400,
-            'DELIVERY_UNAVAILABLE'
-          );
-        }
-        return {
-          eligible: true,
-          zone_name: zone.zone_name,
-          pincode: zone.pincode,
-          delivery_fee: Number(zone.delivery_fee),
-          estimated_hours: Number(zone.estimated_hours),
-          bulk_free_delivery_threshold: Number(zone.bulk_free_delivery_threshold ?? 500)
-        };
+      if (rows.length === 0 || !Boolean(Number(rows[0].is_active))) {
+        throw new OrderValidationError(
+          `Delivery is currently unavailable for pincode ${pincode}.`,
+          400,
+          'DELIVERY_UNAVAILABLE'
+        );
       }
+      const zone = rows[0];
+      return {
+        eligible: true,
+        zone_name: zone.zone_name,
+        pincode: zone.pincode,
+        delivery_fee: Number(zone.delivery_fee),
+        estimated_hours: Number(zone.estimated_hours),
+        bulk_free_delivery_threshold: Number(zone.bulk_free_delivery_threshold)
+      };
     } catch (err) {
       if (err instanceof OrderValidationError) throw err;
       console.warn('MySQL getDeliveryZone error:', err.message);
@@ -1791,31 +1851,20 @@ export const checkDeliveryEligibilityByPincode = async (rawPincode) => {
   }
 
   const memZone = DELIVERY_ZONES_DB.find(z => z.pincode === pincode);
-  if (memZone) {
-    if (!memZone.is_active) {
-      throw new OrderValidationError(
-        `Delivery is currently unavailable for pincode ${pincode}.`,
-        400,
-        'DELIVERY_UNAVAILABLE'
-      );
-    }
-    return {
-      eligible: true,
-      zone_name: memZone.zone_name,
-      pincode: memZone.pincode,
-      delivery_fee: Number(memZone.delivery_fee),
-      estimated_hours: Number(memZone.estimated_hours),
-      bulk_free_delivery_threshold: Number(memZone.bulk_free_delivery_threshold ?? 500)
-    };
+  if (!memZone || !memZone.is_active) {
+    throw new OrderValidationError(
+      `Delivery is currently unavailable for pincode ${pincode}.`,
+      400,
+      'DELIVERY_UNAVAILABLE'
+    );
   }
-
   return {
     eligible: true,
-    zone_name: 'Standard Andhra & National Delivery',
-    pincode,
-    delivery_fee: 50.0,
-    estimated_hours: 48,
-    bulk_free_delivery_threshold: 500.0
+    zone_name: memZone.zone_name,
+    pincode: memZone.pincode,
+    delivery_fee: Number(memZone.delivery_fee),
+    estimated_hours: Number(memZone.estimated_hours),
+    bulk_free_delivery_threshold: Number(memZone.bulk_free_delivery_threshold)
   };
 };
 
@@ -1982,8 +2031,8 @@ export const createOrderFromUserCartInDb = async (userId, {
         `INSERT INTO orders
           (order_id, user_id, customer_name, customer_email, customer_phone, delivery_address,
            subtotal, discount_amount, shipping_fee, total_amount, payment_method, payment_status,
-           order_status, estimated_delivery, idempotency_key)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           order_status, delivery_zone, delivery_pincode, estimated_delivery_hours, estimated_delivery, idempotency_key)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           orderId,
           numericUserId,
@@ -1998,6 +2047,9 @@ export const createOrderFromUserCartInDb = async (userId, {
           normalizedPaymentMethod,
           paymentStatus,
           orderStatus,
+          zone.zone_name,
+          zone.pincode,
+          zone.estimated_hours,
           estimatedDelivery,
           cleanIdempotencyKey
         ]
@@ -2169,6 +2221,9 @@ export const createOrderFromUserCartInDb = async (userId, {
       payment_method: normalizedPaymentMethod,
       payment_status: normalizedPaymentMethod === 'ONLINE' ? 'PROCESSING' : 'PENDING',
       order_status: 'PENDING_APPROVAL',
+      delivery_zone: zone.zone_name,
+      delivery_pincode: zone.pincode,
+      estimated_delivery_hours: zone.estimated_hours,
       estimated_delivery: estimatedDelivery,
       idempotency_key: cleanIdempotencyKey,
       created_at: now,
