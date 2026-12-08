@@ -244,6 +244,11 @@ const AdminOrders = () => {
 
             <div style={{ background: 'var(--cream)', padding: '12px', borderRadius: '8px', marginBottom: '16px', fontSize: '0.88rem' }}>
               <strong>Delivery Address:</strong> {selectedOrder.delivery_address}
+              {selectedOrder.delivery_zone && (
+                <div style={{ marginTop: '4px', color: '#55483c' }}>
+                  <strong>Delivery Zone:</strong> {selectedOrder.delivery_zone} ({selectedOrder.delivery_pincode || '—'})
+                </div>
+              )}
             </div>
 
             <h4 style={{ margin: '0 0 10px 0' }}>Items (Price Snapshot)</h4>

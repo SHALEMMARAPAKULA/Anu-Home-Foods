@@ -23,6 +23,8 @@ const Checkout = () => {
   const idempotencyKeyRef = useRef(createCheckoutIdempotencyKey());
   const [deliveryZone, setDeliveryZone] = useState(null);
   const [deliveryError, setDeliveryError] = useState(null);
+  const [checkingDelivery, setCheckingDelivery] = useState(false);
+  const [activeZones, setActiveZones] = useState([]);
 
   const [formData, setFormData] = useState({
     fullName: user?.name || user?.full_name || '',
@@ -54,8 +56,21 @@ const Checkout = () => {
   const afterDiscount = Math.max(0, subtotal - discountAmount);
   const threshold = Number(deliveryZone?.bulk_free_delivery_threshold ?? 500);
   const baseZoneFee = Number(deliveryZone?.delivery_fee ?? 50);
-  const computedShippingFee = coupon === 'FREESHIP' || afterDiscount === 0 || afterDiscount >= threshold ? 0 : baseZoneFee;
+  const qualifiesBulkFree = subtotal === 0 || (deliveryZone ? subtotal >= threshold : subtotal >= 500);
+  const computedShippingFee = coupon === 'FREESHIP' || qualifiesBulkFree ? 0 : baseZoneFee;
   const computedGrandTotal = Math.max(0, afterDiscount + computedShippingFee);
+
+  useEffect(() => {
+    let cancelled = false;
+    api.getActiveDeliveryZones().then(res => {
+      if (!cancelled && res?.success && Array.isArray(res.data)) {
+        setActiveZones(res.data);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Check delivery eligibility whenever a 6-digit pincode is entered
   useEffect(() => {
@@ -63,19 +78,22 @@ const Checkout = () => {
     if (!/^\d{6}$/.test(pin)) {
       setDeliveryZone(null);
       setDeliveryError(null);
+      setCheckingDelivery(false);
       return;
     }
 
     let cancelled = false;
     const checkZone = async () => {
+      setCheckingDelivery(true);
       const res = await api.checkDeliveryEligibility(pin, token);
       if (cancelled) return;
+      setCheckingDelivery(false);
       if (res && res.success && res.data) {
         setDeliveryZone(res.data);
         setDeliveryError(null);
       } else {
         setDeliveryZone(null);
-        setDeliveryError(res?.message || null);
+        setDeliveryError(res?.message || 'Delivery is currently unavailable for this pincode.');
       }
     };
     checkZone();
@@ -301,15 +319,33 @@ const Checkout = () => {
                 onChange={handleInputChange}
                 className="form-input"
               />
-              {deliveryZone && (
-                <p style={{ fontSize: '0.82rem', color: 'var(--pickle-green)', marginTop: '6px', fontWeight: 600 }}>
-                  ✓ {deliveryZone.zone_name} — {deliveryZone.estimated_hours}h delivery ({deliveryZone.delivery_fee === 0 ? t('common.free') : `₹${deliveryZone.delivery_fee}, free over ₹${deliveryZone.bulk_free_delivery_threshold}`})
+              {checkingDelivery && (
+                <p style={{ fontSize: '0.82rem', color: '#776a5c', marginTop: '6px' }}>
+                  Checking delivery zone...
                 </p>
               )}
-              {deliveryError && (
-                <p role="alert" style={{ fontSize: '0.82rem', color: '#9b1c1c', marginTop: '6px', fontWeight: 600 }}>
-                  {deliveryError}
-                </p>
+              {deliveryZone && !checkingDelivery && (
+                <div style={{ background: '#f0fdf4', border: '1px solid #bbf7d0', color: '#166534', padding: '10px 12px', borderRadius: '8px', fontSize: '0.84rem', marginTop: '8px', fontWeight: 600 }}>
+                  <div>✓ Deliverable to {deliveryZone.zone_name} ({deliveryZone.pincode})</div>
+                  <div style={{ marginTop: '3px', fontWeight: 500 }}>
+                    Estimated delivery: Within {deliveryZone.estimated_hours} hours · Delivery fee:{' '}
+                    <strong>
+                      {computedShippingFee === 0
+                        ? `${t('common.free')} ${subtotal >= deliveryZone.bulk_free_delivery_threshold && deliveryZone.delivery_fee > 0 ? `(Bulk order ≥ ₹${deliveryZone.bulk_free_delivery_threshold})` : ''}`
+                        : `₹${deliveryZone.delivery_fee} (Free on orders ₹${deliveryZone.bulk_free_delivery_threshold}+)`}
+                    </strong>
+                  </div>
+                </div>
+              )}
+              {deliveryError && !checkingDelivery && (
+                <div role="alert" style={{ background: '#fef2f2', border: '1px solid #fecaca', color: '#991b1b', padding: '10px 12px', borderRadius: '8px', fontSize: '0.84rem', marginTop: '8px', fontWeight: 600 }}>
+                  <div>{deliveryError}</div>
+                  {activeZones.length > 0 && (
+                    <div style={{ marginTop: '4px', fontSize: '0.78rem', fontWeight: 500, color: '#7f1d1d' }}>
+                      Active local pincodes: {activeZones.map(z => `${z.pincode} (${z.zone_name})`).join(', ')}
+                    </div>
+                  )}
+                </div>
               )}
             </div>
 
@@ -405,9 +441,9 @@ const Checkout = () => {
 
             <button
               type="submit"
-              disabled={isSubmitting}
+              disabled={isSubmitting || checkingDelivery || Boolean(deliveryError)}
               className="btn-primary-gradient"
-              style={{ width: '100%', marginTop: '24px', padding: '14px', justifyContent: 'center' }}
+              style={{ width: '100%', marginTop: '24px', padding: '14px', justifyContent: 'center', opacity: (isSubmitting || checkingDelivery || Boolean(deliveryError)) ? 0.7 : 1 }}
             >
               {isSubmitting ? t('checkout.placingOrder') : t('checkout.confirmOrder')}
             </button>

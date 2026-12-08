@@ -173,6 +173,17 @@ export const api = {
     }
   },
 
+  getActiveDeliveryZones: async () => {
+    try {
+      const res = await fetchWithTimeout(`${API_BASE_URL}/orders/delivery-zones`);
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) return data;
+    } catch {
+      // ignore
+    }
+    return { success: false, data: [] };
+  },
+
   getOrders: async (token = null) => {
     try {
       const authToken = token || localStorage.getItem('anu_foods_token');
