@@ -589,6 +589,60 @@ export const api = {
   },
 
   // -------------------------------------------------------
+  // ORDER NOTIFICATIONS API METHODS
+  // -------------------------------------------------------
+  getNotifications: async (token = null) => {
+    try {
+      const authToken = token || localStorage.getItem('anu_foods_token');
+      const res = await fetchWithTimeout(`${API_BASE_URL}/notifications`, {
+        method: 'GET',
+        headers: getAuthHeaders(authToken)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return { success: false, status: res.status, message: data.message || 'Failed to load notifications.' };
+      }
+      return data;
+    } catch {
+      return { success: false, offline: true, message: 'Server unreachable.' };
+    }
+  },
+
+  markNotificationRead: async (notificationId, token = null) => {
+    try {
+      const authToken = token || localStorage.getItem('anu_foods_token');
+      const res = await fetchWithTimeout(`${API_BASE_URL}/notifications/${notificationId}/read`, {
+        method: 'PUT',
+        headers: getAuthHeaders(authToken)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return { success: false, status: res.status, message: data.message || 'Failed to mark notification as read.' };
+      }
+      return data;
+    } catch {
+      return { success: false, offline: true };
+    }
+  },
+
+  markAllNotificationsRead: async (token = null) => {
+    try {
+      const authToken = token || localStorage.getItem('anu_foods_token');
+      const res = await fetchWithTimeout(`${API_BASE_URL}/notifications/read-all`, {
+        method: 'PUT',
+        headers: getAuthHeaders(authToken)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return { success: false, status: res.status, message: data.message || 'Failed to mark all notifications as read.' };
+      }
+      return data;
+    } catch {
+      return { success: false, offline: true };
+    }
+  },
+
+  // -------------------------------------------------------
   // ADMIN AUTHORIZATION & MANAGEMENT ENDPOINTS
   // -------------------------------------------------------
   adminRequest: async (path, options = {}, token = null) => {

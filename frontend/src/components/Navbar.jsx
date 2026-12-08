@@ -1,10 +1,11 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Link, NavLink, useNavigate } from 'react-router-dom';
-import { Search, User, Heart, ShoppingBag, Menu, X, Globe, ChevronDown, Flame, LogOut, Home, BookOpen, Phone } from 'lucide-react';
+import { Search, User, Heart, ShoppingBag, Menu, X, Globe, ChevronDown, Flame, LogOut, Home, BookOpen, Phone, Bell, CheckCheck } from 'lucide-react';
 import { useCart } from '../context/CartContext';
 import { useWishlist } from '../context/WishlistContext';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
+import { useNotifications } from '../context/NotificationContext';
 import { SUPPORTED_LANGUAGES } from '../i18n/translations';
 import '../styles/navbar.css';
 
@@ -13,14 +14,17 @@ const Navbar = () => {
   const { wishlist } = useWishlist();
   const { user, logout } = useAuth();
   const { language, setLanguage, t } = useLanguage();
+  const { notifications, unreadCount, markAsRead, markAllAsRead } = useNotifications();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [showSearchModal, setShowSearchModal] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [langDropdownOpen, setLangDropdownOpen] = useState(false);
+  const [notifDropdownOpen, setNotifDropdownOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
 
   const langDropdownRef = useRef(null);
+  const notifDropdownRef = useRef(null);
   const navigate = useNavigate();
   const totalCartCount = cartItems.reduce((sum, item) => sum + item.quantity, 0);
 
@@ -31,6 +35,9 @@ const Navbar = () => {
     const handleOutsideClick = (e) => {
       if (langDropdownRef.current && !langDropdownRef.current.contains(e.target)) {
         setLangDropdownOpen(false);
+      }
+      if (notifDropdownRef.current && !notifDropdownRef.current.contains(e.target)) {
+        setNotifDropdownOpen(false);
       }
     };
     window.addEventListener('scroll', handleScroll);
@@ -154,6 +161,105 @@ const Navbar = () => {
               )}
             </Link>
 
+            {/* Notifications Bell & Dropdown List (for signed-in customers) */}
+            {user && (
+              <div ref={notifDropdownRef} style={{ position: 'relative' }}>
+                <button
+                  type="button"
+                  className="nav-icon-btn"
+                  aria-label={t('notifications.bellTitle')}
+                  title={t('notifications.bellTitle')}
+                  onClick={() => setNotifDropdownOpen(o => !o)}
+                >
+                  <Bell size={19} />
+                  {unreadCount > 0 && (
+                    <span className="cart-badge-count wishlist-badge" style={{ background: 'var(--chili-red)' }}>
+                      {unreadCount}
+                    </span>
+                  )}
+                </button>
+
+                {notifDropdownOpen && (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      top: '125%',
+                      right: 0,
+                      width: '330px',
+                      maxWidth: 'calc(100vw - 24px)',
+                      background: 'var(--white)',
+                      border: '1px solid var(--border-color)',
+                      borderRadius: '12px',
+                      boxShadow: '0 14px 30px rgba(0,0,0,0.18)',
+                      zIndex: 9999,
+                      overflow: 'hidden'
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '12px 14px', borderBottom: '1px solid var(--border-color)', background: '#fbf7f0' }}>
+                      <strong style={{ color: 'var(--dark-brown)', fontSize: '0.92rem' }}>
+                        {t('notifications.title')} ({unreadCount})
+                      </strong>
+                      {unreadCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={markAllAsRead}
+                          style={{ background: 'none', border: 'none', color: 'var(--chili-red)', fontSize: '0.78rem', fontWeight: 700, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                        >
+                          <CheckCheck size={14} /> {t('notifications.markAllRead')}
+                        </button>
+                      )}
+                    </div>
+
+                    <div style={{ maxHeight: '300px', overflowY: 'auto' }}>
+                      {notifications.length === 0 ? (
+                        <div style={{ padding: '24px 16px', textAlign: 'center', color: '#776a5c', fontSize: '0.86rem' }}>
+                          {t('notifications.emptyMessage')}
+                        </div>
+                      ) : (
+                        notifications.slice(0, 6).map(item => (
+                          <div
+                            key={item.id}
+                            onClick={async () => {
+                              if (!item.is_read) await markAsRead(item.id);
+                              setNotifDropdownOpen(false);
+                              if (item.order_id) navigate('/orders');
+                            }}
+                            style={{
+                              padding: '11px 14px',
+                              borderBottom: '1px solid #f0e8dc',
+                              background: item.is_read ? '#fff' : '#fff8ec',
+                              cursor: 'pointer'
+                            }}
+                          >
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                              <span style={{ fontWeight: item.is_read ? 600 : 800, fontSize: '0.84rem', color: 'var(--dark-brown)' }}>
+                                {item.title}
+                              </span>
+                              {!item.is_read && (
+                                <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: 'var(--chili-red)', flexShrink: 0 }} />
+                              )}
+                            </div>
+                            <p style={{ margin: '4px 0', fontSize: '0.81rem', color: '#55483c' }}>{item.message}</p>
+                            <span style={{ fontSize: '0.72rem', color: '#8a7c6d' }}>
+                              {new Date(item.created_at).toLocaleString()}
+                            </span>
+                          </div>
+                        ))
+                      )}
+                    </div>
+
+                    <Link
+                      to="/notifications"
+                      onClick={() => setNotifDropdownOpen(false)}
+                      style={{ display: 'block', textAlign: 'center', padding: '10px', background: '#fbf7f0', borderTop: '1px solid var(--border-color)', color: 'var(--chili-red)', fontSize: '0.84rem', fontWeight: 700, textDecoration: 'none' }}
+                    >
+                      {t('notifications.viewAll')}
+                    </Link>
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* User Profile / Auth Action */}
             {user ? (
               <Link to="/profile" className="user-profile-pill" title={`${user.name || user.full_name} - ${t('nav.myAccount')}`}>
@@ -242,6 +348,11 @@ const Navbar = () => {
                 <NavLink to="/wishlist" onClick={() => setMobileMenuOpen(false)}>
                   <Heart size={18} color="var(--mustard-gold)" /> {t('nav.wishlist')} ({wishlist.length})
                 </NavLink>
+                {user && (
+                  <NavLink to="/notifications" onClick={() => setMobileMenuOpen(false)}>
+                    <Bell size={18} color="var(--mustard-gold)" /> {t('notifications.title')} ({unreadCount})
+                  </NavLink>
+                )}
 
                 {/* Mobile Language Selector Row */}
                 <div className="mobile-lang-box">

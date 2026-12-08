@@ -13,6 +13,7 @@ import Cart from './pages/Cart';
 import Wishlist from './pages/Wishlist';
 import Checkout from './pages/Checkout';
 import Orders from './pages/Orders';
+import Notifications from './pages/Notifications';
 import Login from './pages/Login';
 import Register from './pages/Register';
 import Profile from './pages/Profile';
@@ -30,6 +31,7 @@ import { AuthProvider } from './context/AuthContext';
 import { CartProvider } from './context/CartContext';
 import { WishlistProvider } from './context/WishlistContext';
 import { LanguageProvider } from './context/LanguageContext';
+import { NotificationProvider } from './context/NotificationContext';
 
 import './styles/variables.css';
 import './styles/global.css';
@@ -63,7 +65,8 @@ function App() {
       <AuthProvider>
         <CartProvider>
           <WishlistProvider>
-            <Router>
+            <NotificationProvider>
+              <Router>
               <MainLayout>
                 <Routes>
                   <Route path="/" element={<Home />} />
@@ -90,6 +93,11 @@ function App() {
                   <Route path="/orders" element={
                     <ProtectedRoute>
                       <Orders />
+                    </ProtectedRoute>
+                  } />
+                  <Route path="/notifications" element={
+                    <ProtectedRoute>
+                      <Notifications />
                     </ProtectedRoute>
                   } />
 
@@ -128,6 +136,7 @@ function App() {
                 </Routes>
               </MainLayout>
             </Router>
+            </NotificationProvider>
           </WishlistProvider>
         </CartProvider>
       </AuthProvider>
