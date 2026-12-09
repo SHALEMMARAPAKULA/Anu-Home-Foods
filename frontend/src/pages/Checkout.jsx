@@ -6,6 +6,7 @@ import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import Loading from '../components/Loading';
 import api from '../services/api';
+import { launchRazorpayForOrder } from '../utils/razorpayCheckout';
 import '../styles/checkout.css';
 
 const createCheckoutIdempotencyKey = () => {
@@ -50,6 +51,8 @@ const Checkout = () => {
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [orderSuccess, setOrderSuccess] = useState(null);
+  const [pendingOnlineOrder, setPendingOnlineOrder] = useState(null);
+  const [paymentStage, setPaymentStage] = useState('');
   const [orderError, setOrderError] = useState(null);
 
   // Compute preview shipping & total matching server formula (backend computes authoritative values)
@@ -106,12 +109,42 @@ const Checkout = () => {
     setFormData({ ...formData, [e.target.name]: e.target.value });
   };
 
+  const startOnlinePayment = async (orderObj) => {
+    setIsSubmitting(true);
+    setOrderError(null);
+    const payRes = await launchRazorpayForOrder({
+      orderId: orderObj.order_id,
+      prefill: {
+        name: formData.fullName || orderObj.customer_name,
+        email: formData.email || orderObj.customer_email,
+        phone: formData.phone || orderObj.customer_phone
+      },
+      token,
+      onStatusChange: ({ stage }) => setPaymentStage(stage)
+    });
+    setPaymentStage('');
+    setIsSubmitting(false);
+
+    if (payRes && payRes.success) {
+      setPendingOnlineOrder(null);
+      setOrderSuccess({
+        success: true,
+        orderId: orderObj.order_id,
+        data: payRes.order || orderObj
+      });
+    } else {
+      setPendingOnlineOrder(orderObj);
+      setOrderError(payRes?.message || t('checkout.paymentFailedNotice'));
+    }
+  };
+
   const handlePlaceOrder = async (e) => {
     e.preventDefault();
     if (isSubmitting) return;
     setIsSubmitting(true);
     setOrderError(null);
 
+    const isOnline = formData.paymentMethod === 'online';
     const orderPayload = {
       customer: {
         fullName: formData.fullName,
@@ -122,21 +155,65 @@ const Checkout = () => {
         state: formData.state,
         pincode: formData.pincode
       },
-      paymentMethod: formData.paymentMethod === 'online' ? 'ONLINE' : 'COD',
+      paymentMethod: isOnline ? 'ONLINE' : 'COD',
       couponCode: coupon || undefined,
       idempotencyKey: idempotencyKeyRef.current
     };
 
     const res = await api.placeOrder(orderPayload, token, idempotencyKeyRef.current);
-    if (res && res.success) {
-      setOrderSuccess(res);
+    if (res && res.success && res.data) {
       idempotencyKeyRef.current = createCheckoutIdempotencyKey();
       await refreshCart();
+
+      if (isOnline) {
+        await startOnlinePayment(res.data);
+        return;
+      }
+
+      setOrderSuccess(res);
     } else {
       setOrderError(res?.message || t('checkout.orderError'));
     }
     setIsSubmitting(false);
   };
+
+  if (pendingOnlineOrder && !orderSuccess) {
+    return (
+      <div className="container" style={{ padding: '80px 20px', maxWidth: '640px', textAlign: 'center' }}>
+        <div style={{ background: 'var(--white)', padding: '44px 30px', borderRadius: 'var(--border-radius-lg)', border: '2px solid #f59e0b', boxShadow: 'var(--shadow-md)' }}>
+          <CreditCard size={56} color="#d97706" style={{ margin: '0 auto 16px auto' }} />
+          <h1 style={{ fontFamily: 'var(--font-heading)', fontSize: '2rem', color: 'var(--dark-brown)', marginBottom: '10px' }}>
+            Complete Online Payment
+          </h1>
+          <p style={{ fontSize: '1.05rem', color: 'var(--dark-brown)', fontWeight: 700, marginBottom: '10px' }}>
+            {t('checkout.orderIdLabel')} {pendingOnlineOrder.order_id} · ₹{pendingOnlineOrder.total_amount}
+          </p>
+          <p style={{ color: '#665a4e', marginBottom: '18px', lineHeight: '1.6' }}>
+            {t('checkout.paymentFailedNotice')}
+          </p>
+          {orderError && (
+            <div role="alert" style={{ background: '#fde8e8', color: '#9b1c1c', border: '1px solid #f8b4b4', padding: '10px 14px', borderRadius: '8px', marginBottom: '20px', fontSize: '0.88rem', fontWeight: 600 }}>
+              {orderError}
+            </div>
+          )}
+          <div style={{ display: 'flex', justifyContent: 'center', gap: '14px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              disabled={isSubmitting}
+              onClick={() => startOnlinePayment(pendingOnlineOrder)}
+              className="btn-primary-gradient"
+              style={{ padding: '14px 28px', borderRadius: 'var(--border-radius-pill)' }}
+            >
+              {isSubmitting ? t('orders.verifyingPayment') : t('checkout.retryPayment')}
+            </button>
+            <Link to="/orders" className="btn-secondary-outline" style={{ padding: '14px 26px', borderRadius: 'var(--border-radius-pill)' }}>
+              {t('checkout.viewOrders')}
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (orderSuccess) {
     const placedOrder = orderSuccess.data;
@@ -386,6 +463,11 @@ const Checkout = () => {
                 <div>
                   <span className="payment-card-title">{t('checkout.onlineTitle')}</span>
                   <p style={{ fontSize: '0.82rem', color: '#776a5c' }}>{t('checkout.onlineDesc')}</p>
+                  {formData.paymentMethod === 'online' && (
+                    <p style={{ fontSize: '0.75rem', color: '#92400e', marginTop: '4px', fontWeight: 600 }}>
+                      Test mode active: In Razorpay popup use <strong>Netbanking</strong> or <strong>Cards</strong> (<code>4111 1111 1111 1111</code>) to test Success/Failure (UPI QR scan works only in Live mode).
+                    </p>
+                  )}
                 </div>
               </div>
             </div>
@@ -445,7 +527,9 @@ const Checkout = () => {
               className="btn-primary-gradient"
               style={{ width: '100%', marginTop: '24px', padding: '14px', justifyContent: 'center', opacity: (isSubmitting || checkingDelivery || Boolean(deliveryError)) ? 0.7 : 1 }}
             >
-              {isSubmitting ? t('checkout.placingOrder') : t('checkout.confirmOrder')}
+              {isSubmitting
+                ? (paymentStage === 'VERIFYING_PAYMENT' ? t('orders.verifyingPayment') : t('checkout.placingOrder'))
+                : t('checkout.confirmOrder')}
             </button>
           </div>
         </form>

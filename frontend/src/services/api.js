@@ -693,7 +693,72 @@ export const api = {
   toggleAdminCustomerStatus: (userId, isActive, token) =>
     api.adminRequest(`/customers/${userId}/status`, { method: 'PUT', body: { is_active: Boolean(isActive) } }, token),
 
+  // -------------------------------------------------------
+  // SECURE PAYMENT GATEWAY API METHODS (RAZORPAY)
+  // -------------------------------------------------------
+  createPaymentOrder: async (orderId, token = null) => {
+    try {
+      const authToken = token || localStorage.getItem('anu_foods_token');
+      const res = await fetchWithTimeout(`${API_BASE_URL}/payments/create-order`, {
+        method: 'POST',
+        headers: getAuthHeaders(authToken),
+        body: JSON.stringify({ orderId })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return {
+          success: false,
+          status: res.status,
+          code: data.code,
+          message: data.message || 'Failed to initiate payment.'
+        };
+      }
+      return data;
+    } catch {
+      return { success: false, offline: true, message: 'Cannot connect to payment server.' };
+    }
+  },
+
+  verifyPayment: async (payload, token = null) => {
+    try {
+      const authToken = token || localStorage.getItem('anu_foods_token');
+      const res = await fetchWithTimeout(`${API_BASE_URL}/payments/verify`, {
+        method: 'POST',
+        headers: getAuthHeaders(authToken),
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return {
+          success: false,
+          status: res.status,
+          code: data.code,
+          message: data.message || 'Payment verification failed.'
+        };
+      }
+      return data;
+    } catch {
+      return { success: false, offline: true, message: 'Cannot connect to server to verify payment.' };
+    }
+  },
+
+  recordPaymentFailure: async (payload, token = null) => {
+    try {
+      const authToken = token || localStorage.getItem('anu_foods_token');
+      const res = await fetchWithTimeout(`${API_BASE_URL}/payments/failure`, {
+        method: 'POST',
+        headers: getAuthHeaders(authToken),
+        body: JSON.stringify(payload)
+      });
+      return await res.json().catch(() => ({ success: false }));
+    } catch {
+      return { success: false, offline: true };
+    }
+  },
+
   getAdminPayments: (token) => api.adminRequest('/payments', { method: 'GET' }, token),
+  markAdminCodCollected: (orderId, token) =>
+    api.adminRequest(`/payments/${encodeURIComponent(orderId)}/cod-collected`, { method: 'POST' }, token),
 
   getAdminDeliveryZones: (token) => api.adminRequest('/delivery', { method: 'GET' }, token),
   createAdminDeliveryZone: (payload, token) =>

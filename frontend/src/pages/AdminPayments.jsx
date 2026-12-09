@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { AlertCircle } from 'lucide-react';
+import React, { useEffect, useState, useCallback } from 'react';
+import { AlertCircle, CheckCircle2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import api from '../services/api';
 import AdminLayout from '../components/AdminLayout';
@@ -21,21 +21,35 @@ const AdminPayments = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [statusFilter, setStatusFilter] = useState('ALL');
+  const [updatingId, setUpdatingId] = useState(null);
+
+  const loadPayments = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    const res = await api.getAdminPayments(token);
+    if (res && res.success && Array.isArray(res.data)) {
+      setPayments(res.data);
+    } else {
+      setError(res?.message || 'Failed to load payment records.');
+    }
+    setLoading(false);
+  }, [token]);
 
   useEffect(() => {
-    const loadPayments = async () => {
-      setLoading(true);
-      setError(null);
-      const res = await api.getAdminPayments(token);
-      if (res && res.success && Array.isArray(res.data)) {
-        setPayments(res.data);
-      } else {
-        setError(res?.message || 'Failed to load payment records.');
-      }
-      setLoading(false);
-    };
     loadPayments();
-  }, [token]);
+  }, [loadPayments]);
+
+  const handleMarkCodCollected = async (orderId) => {
+    setUpdatingId(orderId);
+    setError(null);
+    const res = await api.markAdminCodCollected(orderId, token);
+    setUpdatingId(null);
+    if (res && res.success) {
+      await loadPayments();
+    } else {
+      setError(res?.message || 'Could not mark COD as collected.');
+    }
+  };
 
   const filtered = statusFilter === 'ALL'
     ? payments
@@ -86,12 +100,18 @@ const AdminPayments = () => {
                   <th>Method</th>
                   <th>Status</th>
                   <th>Gateway Reference</th>
-                  <th>Date</th>
+                  <th>Failure Reason</th>
+                  <th>Timestamps</th>
+                  <th>Action</th>
                 </tr>
               </thead>
               <tbody>
                 {filtered.map(p => {
                   const st = PAYMENT_BADGES[p.payment_status] || PAYMENT_BADGES.PENDING;
+                  const canCollectCod =
+                    p.payment_method === 'COD' &&
+                    p.payment_status === 'PENDING' &&
+                    p.order_status !== 'CANCELLED';
                   return (
                     <tr key={p.order_id}>
                       <td style={{ fontWeight: 700 }}>{p.order_id}</td>
@@ -106,8 +126,28 @@ const AdminPayments = () => {
                           {p.payment_status}
                         </span>
                       </td>
-                      <td style={{ fontFamily: 'monospace', fontSize: '0.82rem' }}>{p.gateway_reference}</td>
-                      <td>{new Date(p.date).toLocaleString()}</td>
+                      <td style={{ fontFamily: 'monospace', fontSize: '0.82rem' }}>
+                        <div>{p.gateway_reference}</div>
+                        <div style={{ fontSize: '0.72rem', color: '#776a5c' }}>{p.gateway}</div>
+                      </td>
+                      <td style={{ fontSize: '0.8rem', color: p.failure_reason ? '#991b1b' : '#776a5c', maxWidth: '200px' }}>
+                        {p.failure_reason || '—'}
+                      </td>
+                      <td style={{ fontSize: '0.78rem' }}>{new Date(p.date).toLocaleString()}</td>
+                      <td>
+                        {canCollectCod ? (
+                          <button
+                            type="button"
+                            disabled={updatingId === p.order_id}
+                            className="admin-btn-sm admin-btn-success"
+                            onClick={() => handleMarkCodCollected(p.order_id)}
+                          >
+                            <CheckCircle2 size={13} /> Mark COD Collected
+                          </button>
+                        ) : (
+                          <span style={{ fontSize: '0.78rem', color: '#776a5c' }}>—</span>
+                        )}
+                      </td>
                     </tr>
                   );
                 })}

@@ -1,11 +1,12 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Link } from 'react-router-dom';
-import { Package, AlertCircle, XCircle, Clock, CheckCircle2, Truck } from 'lucide-react';
+import { Package, AlertCircle, XCircle, Clock, CheckCircle2, Truck, CreditCard } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import Loading from '../components/Loading';
 import EmptyState from '../components/EmptyState';
 import api from '../services/api';
+import { launchRazorpayForOrder } from '../utils/razorpayCheckout';
 
 const STATUS_BADGE_COLORS = {
   PENDING_APPROVAL: { bg: '#fff7ed', color: '#9a3412', border: '#fed7aa' },
@@ -26,6 +27,8 @@ const Orders = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [cancellingId, setCancellingId] = useState(null);
+  const [retryingId, setRetryingId] = useState(null);
+  const [paymentMessage, setPaymentMessage] = useState(null);
 
   const loadOrders = useCallback(async () => {
     setLoading(true);
@@ -56,6 +59,32 @@ const Orders = () => {
       setOrders(prev => prev.map(o => (o.order_id === orderId ? res.data : o)));
     } else {
       setError(res?.message || t('orders.cancelError'));
+    }
+  };
+
+  const handleRetryPayment = async (order) => {
+    if (retryingId) return;
+    setRetryingId(order.order_id);
+    setError(null);
+    setPaymentMessage(null);
+
+    const payRes = await launchRazorpayForOrder({
+      orderId: order.order_id,
+      prefill: {
+        name: order.customer_name,
+        email: order.customer_email,
+        phone: order.customer_phone
+      },
+      token
+    });
+    setRetryingId(null);
+
+    if (payRes && payRes.success && payRes.order) {
+      setOrders(prev => prev.map(o => (o.order_id === order.order_id ? payRes.order : o)));
+      setPaymentMessage(`Payment verified for order ${order.order_id}!`);
+    } else {
+      await loadOrders();
+      setError(payRes?.message || 'Online payment was not completed.');
     }
   };
 
@@ -92,6 +121,11 @@ const Orders = () => {
             <AlertCircle size={18} /> {error}
           </div>
         )}
+        {paymentMessage && (
+          <div style={{ background: '#f0fdf4', color: '#166534', border: '1px solid #bbf7d0', padding: '12px 16px', borderRadius: '8px', marginBottom: '20px', display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 600 }}>
+            <CheckCircle2 size={18} /> {paymentMessage}
+          </div>
+        )}
 
         {orders.length === 0 ? (
           <EmptyState
@@ -105,6 +139,10 @@ const Orders = () => {
             {orders.map(order => {
               const badge = STATUS_BADGE_COLORS[order.order_status] || STATUS_BADGE_COLORS.PENDING_APPROVAL;
               const canCancel = CANCELLABLE_STATUSES.includes(order.order_status);
+              const canRetryPayment =
+                order.payment_method === 'ONLINE' &&
+                order.order_status !== 'CANCELLED' &&
+                ['PENDING', 'CREATED', 'PROCESSING', 'FAILED'].includes(order.payment_status);
 
               return (
                 <div
@@ -181,7 +219,7 @@ const Orders = () => {
                       )}
                     </div>
 
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
                       <div style={{ textAlign: 'right' }}>
                         <div style={{ fontSize: '0.8rem', color: '#776a5c' }}>
                           {t('checkout.subtotal')} ₹{order.subtotal} · {t('checkout.shippingFee')} ₹{order.shipping_fee}
@@ -191,6 +229,29 @@ const Orders = () => {
                           {t('checkout.grandTotal')} ₹{order.total_amount}
                         </div>
                       </div>
+
+                      {canRetryPayment && (
+                        <button
+                          type="button"
+                          disabled={retryingId === order.order_id}
+                          onClick={() => handleRetryPayment(order)}
+                          className="btn-primary-gradient"
+                          style={{
+                            padding: '8px 14px',
+                            borderRadius: '8px',
+                            fontWeight: 700,
+                            fontSize: '0.85rem',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '6px'
+                          }}
+                        >
+                          <CreditCard size={15} />
+                          {retryingId === order.order_id
+                            ? t('orders.verifyingPayment')
+                            : (order.payment_status === 'FAILED' ? t('orders.retryPayment') : t('orders.payNow'))}
+                        </button>
+                      )}
 
                       {canCancel && (
                         <button
