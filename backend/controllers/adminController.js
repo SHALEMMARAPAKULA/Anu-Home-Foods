@@ -6,6 +6,7 @@
 import {
   OrderValidationError,
   AdminValidationError,
+  PaymentValidationError,
   getAdminDashboardStatsFromDb,
   getAdminProductsFromDb,
   adminCreateProductInDb,
@@ -23,6 +24,7 @@ import {
   getAdminDeliveryZonesFromDb,
   adminCreateDeliveryZoneInDb,
   adminUpdateDeliveryZoneInDb,
+  adminMarkCodCollectedInDb,
   getLowStockThresholdFromDb,
   updateLowStockThresholdInDb,
   getAdminInventoryOverviewFromDb,
@@ -31,7 +33,7 @@ import {
 } from '../config/db.js';
 
 const handleAdminError = (res, err, fallbackMessage) => {
-  if (err instanceof AdminValidationError || err instanceof OrderValidationError) {
+  if (err instanceof AdminValidationError || err instanceof OrderValidationError || err instanceof PaymentValidationError) {
     return res.status(err.status).json({
       success: false,
       code: err.code,
@@ -253,6 +255,19 @@ export const getAdminPayments = async (req, res) => {
     });
   } catch (err) {
     return handleAdminError(res, err, 'Failed to load payment records.');
+  }
+};
+
+export const markAdminCodCollected = async (req, res) => {
+  try {
+    const updatedOrder = await adminMarkCodCollectedInDb(req.params.orderId);
+    return res.json({
+      success: true,
+      message: 'COD payment marked as collected.',
+      data: updatedOrder
+    });
+  } catch (err) {
+    return handleAdminError(res, err, 'Failed to mark COD payment as collected.');
   }
 };
 

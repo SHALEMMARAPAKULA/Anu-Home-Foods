@@ -195,6 +195,19 @@ const AdminOrders = () => {
                             </button>
                           )}
 
+                          {order.payment_method === 'COD' &&
+                            order.payment_status === 'PENDING' &&
+                            order.order_status !== 'CANCELLED' && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                className="admin-btn-sm admin-btn-success"
+                                onClick={() => handleStatusChange(order.order_id, null, 'SUCCESS')}
+                              >
+                                <Check size={13} /> COD Collected
+                              </button>
+                            )}
+
                           {['PENDING_APPROVAL', 'ACCEPTED', 'PREPARING'].includes(order.order_status) && (
                             <button
                               type="button"

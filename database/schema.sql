@@ -191,14 +191,16 @@ CREATE TABLE IF NOT EXISTS payments (
     amount DECIMAL(10, 2) NOT NULL,
     currency VARCHAR(10) DEFAULT 'INR',
     payment_method VARCHAR(50),
-    status ENUM('CREATED', 'PROCESSING', 'SUCCESS', 'FAILED', 'REFUNDED') DEFAULT 'CREATED',
+    status ENUM('PENDING', 'CREATED', 'PROCESSING', 'SUCCESS', 'FAILED', 'REFUNDED') DEFAULT 'PENDING',
     signature_verified BOOLEAN DEFAULT FALSE,
     failure_reason TEXT,
+    last_webhook_event_id VARCHAR(120) UNIQUE,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     FOREIGN KEY (order_id) REFERENCES orders(order_id) ON DELETE CASCADE,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL,
-    INDEX idx_gateway_order (gateway_order_id)
+    INDEX idx_gateway_order (gateway_order_id),
+    INDEX idx_payment_order (order_id)
 );
 
 -- -------------------------------------------------------

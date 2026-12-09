@@ -21,6 +21,7 @@ import {
   getAdminCustomerOrders,
   toggleAdminCustomerStatus,
   getAdminPayments,
+  markAdminCodCollected,
   getAdminDeliveryZones,
   createAdminDeliveryZone,
   updateAdminDeliveryZone,
@@ -58,6 +59,7 @@ router.put('/customers/:userId/status', toggleAdminCustomerStatus);
 
 // Payments & delivery zone management
 router.get('/payments', getAdminPayments);
+router.post('/payments/:orderId/cod-collected', markAdminCodCollected);
 router.get('/delivery', getAdminDeliveryZones);
 router.post('/delivery', createAdminDeliveryZone);
 router.put('/delivery/:zoneId', updateAdminDeliveryZone);

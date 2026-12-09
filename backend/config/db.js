@@ -255,6 +255,7 @@ export const PRODUCTS_DB = [
 
 export const ORDERS_DB = [];
 export const PAYMENTS_DB = [];
+export const PROCESSED_WEBHOOK_EVENTS_DB = new Set();
 export const USERS_DB = [];
 export const CARTS_DB = [];
 export const WISHLIST_DB = [];
@@ -287,6 +288,7 @@ let cartSchemaChecked = false;
 let orderSchemaChecked = false;
 let notificationSchemaChecked = false;
 let inventorySchemaChecked = false;
+let paymentSchemaChecked = false;
 let catalogSyncedToDb = false;
 
 const syncCatalogToDb = async (conn) => {
@@ -406,11 +408,12 @@ const initDbPool = async () => {
     lastLoggedReason = null;
     console.log('✅ MySQL Database Connected successfully');
 
-    if (!cartSchemaChecked || !orderSchemaChecked || !notificationSchemaChecked || !inventorySchemaChecked) {
+    if (!cartSchemaChecked || !orderSchemaChecked || !notificationSchemaChecked || !inventorySchemaChecked || !paymentSchemaChecked) {
       cartSchemaChecked = true;
       orderSchemaChecked = true;
       notificationSchemaChecked = true;
       inventorySchemaChecked = true;
+      paymentSchemaChecked = true;
       try {
         await conn.execute(
           `CREATE TABLE IF NOT EXISTS store_settings (
@@ -429,7 +432,8 @@ const initDbPool = async () => {
            WHERE TABLE_SCHEMA = DATABASE()
              AND ((TABLE_NAME = 'cart_items' AND COLUMN_NAME = 'selected_weight')
                OR (TABLE_NAME = 'orders' AND COLUMN_NAME IN ('order_status', 'idempotency_key', 'delivery_zone', 'delivery_pincode', 'estimated_delivery_hours'))
-               OR (TABLE_NAME = 'notifications' AND COLUMN_NAME = 'event_key'))`
+               OR (TABLE_NAME = 'notifications' AND COLUMN_NAME = 'event_key')
+               OR (TABLE_NAME = 'payments' AND COLUMN_NAME IN ('status', 'last_webhook_event_id')))`
         );
         const hasCartWeight = cols.some(c => c.TABLE_NAME === 'cart_items' && c.COLUMN_NAME === 'selected_weight');
         const orderStatusCol = cols.find(c => c.TABLE_NAME === 'orders' && c.COLUMN_NAME === 'order_status');
@@ -438,6 +442,8 @@ const initDbPool = async () => {
         const hasDeliveryPin = cols.some(c => c.TABLE_NAME === 'orders' && c.COLUMN_NAME === 'delivery_pincode');
         const hasEstHours = cols.some(c => c.TABLE_NAME === 'orders' && c.COLUMN_NAME === 'estimated_delivery_hours');
         const hasNotifEventKey = cols.some(c => c.TABLE_NAME === 'notifications' && c.COLUMN_NAME === 'event_key');
+        const payStatusCol = cols.find(c => c.TABLE_NAME === 'payments' && c.COLUMN_NAME === 'status');
+        const hasWebhookEventId = cols.some(c => c.TABLE_NAME === 'payments' && c.COLUMN_NAME === 'last_webhook_event_id');
 
         if (!hasCartWeight) {
           await conn.execute(`ALTER TABLE cart_items ADD COLUMN selected_weight VARCHAR(20) DEFAULT '500g'`).catch(() => {});
@@ -466,6 +472,14 @@ const initDbPool = async () => {
         }
         if (!hasNotifEventKey) {
           await conn.execute(`ALTER TABLE notifications ADD COLUMN event_key VARCHAR(120) NULL UNIQUE`).catch(() => {});
+        }
+        if (payStatusCol && !String(payStatusCol.COLUMN_TYPE || '').includes('PENDING')) {
+          await conn.execute(
+            `ALTER TABLE payments MODIFY COLUMN status ENUM('PENDING', 'CREATED', 'PROCESSING', 'SUCCESS', 'FAILED', 'REFUNDED') DEFAULT 'PENDING'`
+          ).catch(() => {});
+        }
+        if (!hasWebhookEventId) {
+          await conn.execute(`ALTER TABLE payments ADD COLUMN last_webhook_event_id VARCHAR(120) UNIQUE`).catch(() => {});
         }
       } catch {
         // schema migration check already completed or handled manually
@@ -2299,7 +2313,16 @@ export const createOrderFromUserCartInDb = async (userId, {
         );
       }
 
-      // 4. Clear active DB cart items inside transaction
+      // 4. Seed initial COD payment ledger row when Cash on Delivery is chosen
+      if (normalizedPaymentMethod === 'COD') {
+        await conn.execute(
+          `INSERT INTO payments (order_id, user_id, gateway, amount, currency, payment_method, status, signature_verified)
+           VALUES (?, ?, 'COD', ?, 'INR', 'COD', 'PENDING', FALSE)`,
+          [orderId, numericUserId, totals.totalAmount]
+        );
+      }
+
+      // 5. Clear active DB cart items inside transaction
       await conn.execute(`DELETE FROM cart_items WHERE cart_id = ?`, [cart.id]);
 
       if (orderFailureSimulator) {
@@ -2444,6 +2467,26 @@ export const createOrderFromUserCartInDb = async (userId, {
     }
 
     ORDERS_DB.push(newOrder);
+    if (normalizedPaymentMethod === 'COD') {
+      PAYMENTS_DB.push({
+        id: PAYMENTS_DB.length + 1,
+        order_id: orderId,
+        user_id: numericUserId,
+        gateway: 'COD',
+        gateway_order_id: null,
+        gateway_payment_id: null,
+        gateway_signature: null,
+        amount: totals.totalAmount,
+        currency: 'INR',
+        payment_method: 'COD',
+        status: 'PENDING',
+        signature_verified: false,
+        failure_reason: null,
+        last_webhook_event_id: null,
+        created_at: now,
+        updated_at: now
+      });
+    }
 
     if (orderFailureSimulator) {
       orderFailureSimulator('BEFORE_CART_CLEAR');
@@ -2599,6 +2642,9 @@ export const cancelUserOrderInDb = async (userId, orderId, role = 'CUSTOMER') =>
         `UPDATE orders SET order_status = 'CANCELLED', payment_status = ? WHERE order_id = ?`,
         [nextPaymentStatus, order.order_id]
       );
+      if (order.payment_status === 'SUCCESS') {
+        await conn.execute(`UPDATE payments SET status = 'REFUNDED' WHERE order_id = ? AND status = 'SUCCESS'`, [order.order_id]);
+      }
 
       await conn.commit();
 
@@ -2644,6 +2690,12 @@ export const cancelUserOrderInDb = async (userId, orderId, role = 'CUSTOMER') =>
   order.order_status = 'CANCELLED';
   if (order.payment_status === 'SUCCESS') {
     order.payment_status = 'REFUNDED';
+    for (const p of PAYMENTS_DB) {
+      if (p.order_id === order.order_id && p.status === 'SUCCESS') {
+        p.status = 'REFUNDED';
+        p.updated_at = new Date().toISOString();
+      }
+    }
   }
   order.updated_at = new Date().toISOString();
   const formattedCancelled = formatOrderRecord(order, order.items);
@@ -2700,6 +2752,12 @@ export const adminUpdateOrderStatusInDb = async (orderId, { orderStatus = null, 
         `UPDATE orders SET order_status = ?, payment_status = ?, estimated_delivery = ? WHERE order_id = ?`,
         [nextOrderStatus, nextPaymentStatus, nextEstimated, normalizedOrderId]
       );
+      if (paymentStatus || nextPaymentStatus !== current.payment_status) {
+        await conn.execute(
+          `UPDATE payments SET status = ? WHERE order_id = ?`,
+          [nextPaymentStatus, normalizedOrderId]
+        );
+      }
       await conn.commit();
 
       const [updatedRows] = await dbPool.execute(`SELECT * FROM orders WHERE order_id = ?`, [normalizedOrderId]);
@@ -2737,6 +2795,19 @@ export const adminUpdateOrderStatusInDb = async (orderId, { orderStatus = null, 
   if (paymentStatus) order.payment_status = paymentStatus;
   if (estimatedDelivery) order.estimated_delivery = estimatedDelivery;
   order.updated_at = new Date().toISOString();
+  if (order.payment_status) {
+    for (const p of PAYMENTS_DB) {
+      if (p.order_id === order.order_id) {
+        if (order.payment_status === 'REFUNDED' && p.status === 'SUCCESS') {
+          p.status = 'REFUNDED';
+          p.updated_at = order.updated_at;
+        } else if (paymentStatus) {
+          p.status = paymentStatus;
+          p.updated_at = order.updated_at;
+        }
+      }
+    }
+  }
   const formattedAdminUpdated = formatOrderRecord(order, order.items);
   if (orderStatus) {
     await notifyOrderStatusEvent(formattedAdminUpdated, orderStatus);
@@ -2908,7 +2979,7 @@ export const getAllOrdersFromDb = async () => {
     }
   }
   return ORDERS_DB.slice().reverse().map(o => {
-    const rawPay = PAYMENTS_DB.find(p => p.order_id === (o.order_id || o.orderId));
+    const rawPay = PAYMENTS_DB.slice().reverse().find(p => p.order_id === (o.order_id || o.orderId));
     const safePayment = rawPay ? {
       id: rawPay.id || null,
       gateway: rawPay.gateway || 'RAZORPAY',
@@ -2916,9 +2987,12 @@ export const getAllOrdersFromDb = async () => {
       gateway_payment_id: rawPay.gateway_payment_id || null,
       amount: Number(rawPay.amount ?? o.total_amount ?? 0),
       currency: rawPay.currency || 'INR',
+      payment_method: rawPay.payment_method || o.payment_method || 'COD',
       status: rawPay.status || o.payment_status,
       signature_verified: Boolean(rawPay.signature_verified),
-      created_at: rawPay.created_at || o.created_at
+      failure_reason: rawPay.failure_reason || null,
+      created_at: rawPay.created_at || o.created_at,
+      updated_at: rawPay.updated_at || o.updated_at || o.created_at
     } : null;
     return {
       ...formatOrderRecord(o, o.items),
@@ -2930,46 +3004,134 @@ export const getAllOrdersFromDb = async () => {
 // =======================================================
 // 6. Payments Reconciliation Repository
 // =======================================================
+export class PaymentValidationError extends Error {
+  constructor(message, status = 400, code = 'PAYMENT_ERROR', extra = {}) {
+    super(message);
+    this.name = 'PaymentValidationError';
+    this.status = status;
+    this.code = code;
+    Object.assign(this, extra);
+  }
+}
+
 export const savePaymentRecord = async (paymentData) => {
+  const now = new Date().toISOString();
   if (await ensureDb()) {
     try {
-      await dbPool.execute(
-        `INSERT INTO payments 
-        (order_id, user_id, gateway, gateway_order_id, gateway_payment_id, gateway_signature, amount, currency, status, signature_verified, failure_reason) 
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON DUPLICATE KEY UPDATE 
-        status = VALUES(status), 
-        gateway_payment_id = VALUES(gateway_payment_id), 
-        gateway_signature = VALUES(gateway_signature),
-        signature_verified = VALUES(signature_verified),
-        failure_reason = VALUES(failure_reason)`,
-        [
-          paymentData.order_id,
-          paymentData.user_id || null,
-          paymentData.gateway || 'RAZORPAY',
-          paymentData.gateway_order_id || null,
-          paymentData.gateway_payment_id || null,
-          paymentData.gateway_signature || null,
-          paymentData.amount,
-          paymentData.currency || 'INR',
-          paymentData.status || 'CREATED',
-          paymentData.signature_verified ? 1 : 0,
-          paymentData.failure_reason || null
-        ]
-      );
+      if (paymentData.gateway_payment_id) {
+        await dbPool.execute(
+          `INSERT INTO payments
+           (order_id, user_id, gateway, gateway_order_id, gateway_payment_id, gateway_signature, amount, currency, payment_method, status, signature_verified, failure_reason, last_webhook_event_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON DUPLICATE KEY UPDATE
+           status = VALUES(status),
+           payment_method = COALESCE(VALUES(payment_method), payment_method),
+           gateway_order_id = COALESCE(VALUES(gateway_order_id), gateway_order_id),
+           gateway_signature = COALESCE(VALUES(gateway_signature), gateway_signature),
+           signature_verified = GREATEST(signature_verified, VALUES(signature_verified)),
+           failure_reason = VALUES(failure_reason),
+           last_webhook_event_id = COALESCE(VALUES(last_webhook_event_id), last_webhook_event_id)`,
+          [
+            paymentData.order_id,
+            paymentData.user_id || null,
+            paymentData.gateway || 'RAZORPAY',
+            paymentData.gateway_order_id || null,
+            paymentData.gateway_payment_id,
+            paymentData.gateway_signature || null,
+            paymentData.amount,
+            paymentData.currency || 'INR',
+            paymentData.payment_method || null,
+            paymentData.status || 'PROCESSING',
+            paymentData.signature_verified ? 1 : 0,
+            paymentData.failure_reason || null,
+            paymentData.last_webhook_event_id || null
+          ]
+        );
+      } else if (paymentData.gateway_order_id) {
+        const [existing] = await dbPool.execute(
+          `SELECT id FROM payments WHERE gateway_order_id = ? LIMIT 1`,
+          [paymentData.gateway_order_id]
+        );
+        if (existing[0]) {
+          await dbPool.execute(
+            `UPDATE payments SET status = ?, payment_method = COALESCE(?, payment_method), failure_reason = ?, signature_verified = GREATEST(signature_verified, ?) WHERE id = ?`,
+            [
+              paymentData.status || 'PROCESSING',
+              paymentData.payment_method || null,
+              paymentData.failure_reason || null,
+              paymentData.signature_verified ? 1 : 0,
+              existing[0].id
+            ]
+          );
+        } else {
+          await dbPool.execute(
+            `INSERT INTO payments
+             (order_id, user_id, gateway, gateway_order_id, gateway_payment_id, gateway_signature, amount, currency, payment_method, status, signature_verified, failure_reason)
+             VALUES (?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?)`,
+            [
+              paymentData.order_id,
+              paymentData.user_id || null,
+              paymentData.gateway || 'RAZORPAY',
+              paymentData.gateway_order_id,
+              paymentData.amount,
+              paymentData.currency || 'INR',
+              paymentData.payment_method || 'ONLINE',
+              paymentData.status || 'PROCESSING',
+              paymentData.signature_verified ? 1 : 0,
+              paymentData.failure_reason || null
+            ]
+          );
+        }
+      } else {
+        await dbPool.execute(
+          `INSERT INTO payments
+           (order_id, user_id, gateway, gateway_order_id, gateway_payment_id, gateway_signature, amount, currency, payment_method, status, signature_verified, failure_reason)
+           VALUES (?, ?, ?, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?)`,
+          [
+            paymentData.order_id,
+            paymentData.user_id || null,
+            paymentData.gateway || 'COD',
+            paymentData.amount,
+            paymentData.currency || 'INR',
+            paymentData.payment_method || 'COD',
+            paymentData.status || 'PENDING',
+            paymentData.signature_verified ? 1 : 0,
+            paymentData.failure_reason || null
+          ]
+        );
+      }
       return paymentData;
     } catch (err) {
       console.warn('MySQL savePayment error:', err.message);
     }
   }
 
-  const existingIdx = PAYMENTS_DB.findIndex(p => p.gateway_payment_id && p.gateway_payment_id === paymentData.gateway_payment_id);
+  const existingIdx = PAYMENTS_DB.findIndex(p =>
+    (paymentData.gateway_payment_id && p.gateway_payment_id === paymentData.gateway_payment_id) ||
+    (paymentData.gateway_order_id && p.gateway_order_id === paymentData.gateway_order_id) ||
+    (!paymentData.gateway_order_id && !paymentData.gateway_payment_id && p.order_id === paymentData.order_id && p.gateway === (paymentData.gateway || 'COD'))
+  );
   if (existingIdx >= 0) {
-    PAYMENTS_DB[existingIdx] = { ...PAYMENTS_DB[existingIdx], ...paymentData };
-  } else {
-    PAYMENTS_DB.push(paymentData);
+    PAYMENTS_DB[existingIdx] = {
+      ...PAYMENTS_DB[existingIdx],
+      ...paymentData,
+      updated_at: now
+    };
+    return PAYMENTS_DB[existingIdx];
   }
-  return paymentData;
+
+  const record = {
+    id: PAYMENTS_DB.length + 1,
+    currency: 'INR',
+    signature_verified: false,
+    failure_reason: null,
+    last_webhook_event_id: null,
+    created_at: now,
+    updated_at: now,
+    ...paymentData
+  };
+  PAYMENTS_DB.push(record);
+  return record;
 };
 
 export const getPaymentByGatewayOrderId = async (gatewayOrderId) => {
@@ -3817,13 +3979,21 @@ export const getAdminPaymentsFromDb = async () => {
     customer_email: order.customer_email,
     amount: Number(order.total_amount ?? 0),
     currency: order.payment?.currency || 'INR',
-    payment_method: order.payment_method || 'COD',
+    payment_method: order.payment?.payment_method || order.payment_method || 'COD',
     payment_status: order.payment_status || 'PENDING',
     order_status: order.order_status,
-    gateway: order.payment?.gateway || (order.payment_method === 'COD' ? 'CASH_ON_DELIVERY' : 'RAZORPAY'),
-    gateway_reference: order.payment?.gateway_payment_id || order.payment?.gateway_order_id || (order.payment_method === 'COD' ? `COD-${order.order_id}` : 'PENDING_INIT'),
+    gateway: order.payment?.gateway || (order.payment_method === 'COD' ? 'COD' : 'RAZORPAY'),
+    gateway_order_id: order.payment?.gateway_order_id || null,
+    gateway_payment_id: order.payment?.gateway_payment_id || null,
+    gateway_reference:
+      order.payment?.gateway_payment_id ||
+      order.payment?.gateway_order_id ||
+      (order.payment_method === 'COD' ? `COD-${order.order_id}` : 'PENDING_INIT'),
+    failure_reason: order.payment?.failure_reason || null,
     signature_verified: Boolean(order.payment?.signature_verified),
-    date: order.payment?.created_at || order.created_at
+    date: order.payment?.updated_at || order.payment?.created_at || order.created_at,
+    created_at: order.payment?.created_at || order.created_at,
+    updated_at: order.payment?.updated_at || order.updated_at || order.created_at
   }));
 };
 
@@ -4163,4 +4333,468 @@ export const adminDeactivateOutOfStockVariantsInDb = async (productId = null) =>
     deactivatedCount,
     overview: await getAdminInventoryOverviewFromDb()
   };
+};
+
+// =======================================================
+// 9. Secure Online Payment Lifecycle & Webhook Idempotency
+// =======================================================
+export const createGatewayOrderForOrderInDb = async (userId, orderId, createGatewayOrderFn) => {
+  const numericUserId = Number(userId);
+  const normalizedOrderId = String(orderId || '').trim();
+  if (!normalizedOrderId) {
+    throw new PaymentValidationError('Order ID is required.', 400, 'INVALID_ORDER_ID');
+  }
+
+  const order = await getUserOrderByIdFromDb(numericUserId, normalizedOrderId, 'CUSTOMER');
+  if (order.order_status === 'CANCELLED') {
+    throw new PaymentValidationError('Cannot initiate payment for a cancelled order.', 400, 'ORDER_CANCELLED');
+  }
+  if (order.payment_status === 'SUCCESS') {
+    throw new PaymentValidationError('Payment has already been completed for this order.', 409, 'ALREADY_PAID');
+  }
+  if (order.payment_method === 'COD') {
+    throw new PaymentValidationError(
+      'This order uses Cash on Delivery and does not require online gateway initiation.',
+      400,
+      'COD_ORDER'
+    );
+  }
+
+  const expectedAmountRupees = Number(Number(order.total_amount || 0).toFixed(2));
+  const amountInPaise = Math.round(expectedAmountRupees * 100);
+  if (!Number.isInteger(amountInPaise) || amountInPaise < 100) {
+    throw new PaymentValidationError('Invalid order payable amount.', 400, 'INVALID_ORDER_AMOUNT');
+  }
+
+  const gatewayOrder = await createGatewayOrderFn({
+    amountInPaise,
+    currency: 'INR',
+    receipt: order.order_id,
+    notes: {
+      order_id: order.order_id,
+      user_id: String(numericUserId)
+    }
+  });
+
+  await savePaymentRecord({
+    order_id: order.order_id,
+    user_id: numericUserId,
+    gateway: 'RAZORPAY',
+    gateway_order_id: gatewayOrder.id,
+    gateway_payment_id: null,
+    gateway_signature: null,
+    amount: expectedAmountRupees,
+    currency: gatewayOrder.currency || 'INR',
+    payment_method: 'ONLINE',
+    status: 'PROCESSING',
+    signature_verified: false,
+    failure_reason: null
+  });
+
+  // Reset status from FAILED -> PROCESSING when retrying payment
+  if (await ensureDb()) {
+    try {
+      await dbPool.execute(
+        `UPDATE orders SET payment_status = 'PROCESSING' WHERE order_id = ? AND payment_status != 'SUCCESS'`,
+        [order.order_id]
+      );
+    } catch (err) {
+      console.warn('MySQL update order PROCESSING error:', err.message);
+    }
+  } else {
+    const rawOrder = ORDERS_DB.find(o => o.order_id === order.order_id);
+    if (rawOrder && rawOrder.payment_status !== 'SUCCESS') {
+      rawOrder.payment_status = 'PROCESSING';
+      rawOrder.updated_at = new Date().toISOString();
+    }
+  }
+
+  return {
+    orderId: order.order_id,
+    gateway: 'RAZORPAY',
+    gatewayOrderId: gatewayOrder.id,
+    amount: amountInPaise,
+    amountRupees: expectedAmountRupees,
+    currency: gatewayOrder.currency || 'INR',
+    sandboxSimulated: Boolean(gatewayOrder.sandboxSimulated),
+    order: await getUserOrderByIdFromDb(numericUserId, order.order_id, 'CUSTOMER')
+  };
+};
+
+export const verifyRazorpayPaymentInDb = async (
+  userId,
+  { orderId, razorpay_order_id, razorpay_payment_id, razorpay_signature, amount = null, currency = 'INR', paymentMethod = 'ONLINE' },
+  { verifySignatureFn, fetchPaymentFn }
+) => {
+  const numericUserId = Number(userId);
+  const normalizedOrderId = String(orderId || '').trim();
+  const gatewayOrderId = String(razorpay_order_id || '').trim();
+  const gatewayPaymentId = String(razorpay_payment_id || '').trim();
+  const signature = String(razorpay_signature || '').trim();
+
+  if (!normalizedOrderId || !gatewayOrderId || !gatewayPaymentId || !signature) {
+    throw new PaymentValidationError(
+      'orderId, razorpay_order_id, razorpay_payment_id, and razorpay_signature are required.',
+      400,
+      'MISSING_PAYMENT_FIELDS'
+    );
+  }
+
+  const order = await getUserOrderByIdFromDb(numericUserId, normalizedOrderId, 'CUSTOMER');
+  if (order.order_status === 'CANCELLED') {
+    throw new PaymentValidationError('Cannot verify payment for a cancelled order.', 400, 'ORDER_CANCELLED');
+  }
+  if (order.payment_status === 'SUCCESS') {
+    throw new PaymentValidationError('This order has already been paid.', 409, 'ALREADY_PAID');
+  }
+
+  // Duplicate gateway_payment_id check
+  let existingByPaymentId = null;
+  if (await ensureDb()) {
+    try {
+      const [rows] = await dbPool.execute(
+        `SELECT * FROM payments WHERE gateway_payment_id = ? LIMIT 1`,
+        [gatewayPaymentId]
+      );
+      existingByPaymentId = rows[0] || null;
+    } catch (err) {
+      console.warn('MySQL lookup payment_id error:', err.message);
+    }
+  } else {
+    existingByPaymentId = PAYMENTS_DB.find(p => p.gateway_payment_id === gatewayPaymentId) || null;
+  }
+
+  if (existingByPaymentId) {
+    if (existingByPaymentId.order_id !== normalizedOrderId) {
+      throw new PaymentValidationError('Duplicate payment reference detected across orders.', 409, 'DUPLICATE_PAYMENT');
+    }
+    if (existingByPaymentId.status === 'SUCCESS') {
+      throw new PaymentValidationError('Payment was already verified.', 409, 'ALREADY_PAID');
+    }
+  }
+
+  const gatewayRecord = await getPaymentByGatewayOrderId(gatewayOrderId);
+  if (!gatewayRecord || gatewayRecord.order_id !== normalizedOrderId) {
+    throw new PaymentValidationError(
+      'Gateway order ID does not match this ANU HOME FOODS order.',
+      400,
+      'ORDER_ID_MISMATCH'
+    );
+  }
+
+  // Validate currency if sent or stored
+  if (String(currency || 'INR').toUpperCase() !== 'INR' || String(gatewayRecord.currency || 'INR').toUpperCase() !== 'INR') {
+    throw new PaymentValidationError('Invalid payment currency. Expected INR.', 400, 'CURRENCY_MISMATCH');
+  }
+
+  const expectedPaise = Math.round(Number(order.total_amount) * 100);
+  if (amount !== undefined && amount !== null && Number(amount) !== expectedPaise) {
+    throw new PaymentValidationError('Payment amount mismatch detected.', 400, 'AMOUNT_MISMATCH');
+  }
+
+  // Server-side HMAC-SHA256 verification
+  const isSigValid = verifySignatureFn({
+    gatewayOrderId,
+    gatewayPaymentId,
+    signature
+  });
+
+  if (!isSigValid) {
+    await savePaymentRecord({
+      order_id: order.order_id,
+      user_id: numericUserId,
+      gateway: 'RAZORPAY',
+      gateway_order_id: gatewayOrderId,
+      gateway_payment_id: gatewayPaymentId,
+      gateway_signature: null,
+      amount: Number(order.total_amount),
+      currency: 'INR',
+      payment_method: paymentMethod || 'ONLINE',
+      status: 'FAILED',
+      signature_verified: false,
+      failure_reason: 'Signature verification failed'
+    });
+    if (await ensureDb()) {
+      await dbPool.execute(`UPDATE orders SET payment_status = 'FAILED' WHERE order_id = ? AND payment_status != 'SUCCESS'`, [order.order_id]);
+    } else {
+      const rawOrder = ORDERS_DB.find(o => o.order_id === order.order_id);
+      if (rawOrder && rawOrder.payment_status !== 'SUCCESS') rawOrder.payment_status = 'FAILED';
+    }
+    throw new PaymentValidationError('Invalid payment signature.', 400, 'INVALID_PAYMENT_SIGNATURE');
+  }
+
+  // Live Razorpay REST API cross-check when payment exists in Razorpay servers
+  let resolvedMethod = String(paymentMethod || 'ONLINE').toUpperCase();
+  if (typeof fetchPaymentFn === 'function') {
+    const rzpPayment = await fetchPaymentFn(gatewayPaymentId);
+    if (rzpPayment) {
+      if (String(rzpPayment.order_id || '') !== gatewayOrderId) {
+        throw new PaymentValidationError('Razorpay payment does not belong to this gateway order.', 400, 'ORDER_ID_MISMATCH');
+      }
+      if (Number(rzpPayment.amount) !== expectedPaise) {
+        throw new PaymentValidationError('Gateway amount does not match server order total.', 400, 'AMOUNT_MISMATCH');
+      }
+      if (String(rzpPayment.currency || '').toUpperCase() !== 'INR') {
+        throw new PaymentValidationError('Gateway currency mismatch.', 400, 'CURRENCY_MISMATCH');
+      }
+      if (!['captured', 'authorized'].includes(String(rzpPayment.status || '').toLowerCase())) {
+        throw new PaymentValidationError(`Payment is not completed (status: ${rzpPayment.status}).`, 400, 'PAYMENT_NOT_CAPTURED');
+      }
+      if (rzpPayment.method) {
+        resolvedMethod = String(rzpPayment.method).toUpperCase();
+      }
+    }
+  }
+
+  // Persist verified payment & update order transactionally
+  await savePaymentRecord({
+    order_id: order.order_id,
+    user_id: numericUserId,
+    gateway: 'RAZORPAY',
+    gateway_order_id: gatewayOrderId,
+    gateway_payment_id: gatewayPaymentId,
+    gateway_signature: signature,
+    amount: Number(order.total_amount),
+    currency: 'INR',
+    payment_method: resolvedMethod,
+    status: 'SUCCESS',
+    signature_verified: true,
+    failure_reason: null
+  });
+
+  if (await ensureDb()) {
+    await dbPool.execute(
+      `UPDATE orders SET payment_status = 'SUCCESS' WHERE order_id = ?`,
+      [order.order_id]
+    );
+  } else {
+    const rawOrder = ORDERS_DB.find(o => o.order_id === order.order_id);
+    if (rawOrder) {
+      rawOrder.payment_status = 'SUCCESS';
+      rawOrder.updated_at = new Date().toISOString();
+    }
+  }
+
+  return {
+    verified: true,
+    order: await getUserOrderByIdFromDb(numericUserId, order.order_id, 'CUSTOMER'),
+    payment: {
+      order_id: order.order_id,
+      gateway: 'RAZORPAY',
+      gateway_order_id: gatewayOrderId,
+      gateway_payment_id: gatewayPaymentId,
+      amount: Number(order.total_amount),
+      currency: 'INR',
+      payment_method: resolvedMethod,
+      status: 'SUCCESS',
+      signature_verified: true
+    }
+  };
+};
+
+export const recordRazorpayFailureInDb = async (
+  userId,
+  { orderId, razorpay_order_id = null, razorpay_payment_id = null, reason = 'Payment cancelled or failed by user' }
+) => {
+  const numericUserId = Number(userId);
+  const normalizedOrderId = String(orderId || '').trim();
+  if (!normalizedOrderId) {
+    throw new PaymentValidationError('Order ID is required.', 400, 'INVALID_ORDER_ID');
+  }
+
+  const order = await getUserOrderByIdFromDb(numericUserId, normalizedOrderId, 'CUSTOMER');
+  if (order.payment_status === 'SUCCESS') {
+    throw new PaymentValidationError('Order is already paid.', 409, 'ALREADY_PAID');
+  }
+
+  const safeReason = String(reason || 'Payment failed').slice(0, 400);
+  await savePaymentRecord({
+    order_id: order.order_id,
+    user_id: numericUserId,
+    gateway: 'RAZORPAY',
+    gateway_order_id: razorpay_order_id || null,
+    gateway_payment_id: razorpay_payment_id || null,
+    gateway_signature: null,
+    amount: Number(order.total_amount),
+    currency: 'INR',
+    payment_method: 'ONLINE',
+    status: 'FAILED',
+    signature_verified: false,
+    failure_reason: safeReason
+  });
+
+  if (await ensureDb()) {
+    await dbPool.execute(
+      `UPDATE orders SET payment_status = 'FAILED' WHERE order_id = ? AND payment_status != 'SUCCESS'`,
+      [order.order_id]
+    );
+  } else {
+    const rawOrder = ORDERS_DB.find(o => o.order_id === order.order_id);
+    if (rawOrder && rawOrder.payment_status !== 'SUCCESS') {
+      rawOrder.payment_status = 'FAILED';
+      rawOrder.updated_at = new Date().toISOString();
+    }
+  }
+
+  return await getUserOrderByIdFromDb(numericUserId, order.order_id, 'CUSTOMER');
+};
+
+export const processRazorpayWebhookInDb = async ({
+  eventId = null,
+  body = {},
+  rawBody = null,
+  signature = null,
+  verifyWebhookFn
+}) => {
+  if (!verifyWebhookFn({ rawBody, signature })) {
+    throw new PaymentValidationError('Invalid Razorpay webhook signature.', 400, 'INVALID_WEBHOOK_SIGNATURE');
+  }
+
+  const eventType = String(body?.event || '').trim();
+  const paymentEntity = body?.payload?.payment?.entity || {};
+  const refundEntity = body?.payload?.refund?.entity || {};
+  const gatewayOrderId = paymentEntity.order_id || body?.payload?.order?.entity?.id || null;
+  const gatewayPaymentId = paymentEntity.id || refundEntity.payment_id || null;
+
+  const dedupeKey = String(
+    eventId || `${eventType}:${gatewayOrderId || 'none'}:${gatewayPaymentId || 'none'}:${paymentEntity.status || refundEntity.status || 'evt'}`
+  ).trim();
+
+  if (PROCESSED_WEBHOOK_EVENTS_DB.has(dedupeKey)) {
+    return { duplicate: true, eventId: dedupeKey, eventType };
+  }
+
+  if (await ensureDb()) {
+    try {
+      const [dupRows] = await dbPool.execute(
+        `SELECT id FROM payments WHERE last_webhook_event_id = ? LIMIT 1`,
+        [dedupeKey]
+      );
+      if (dupRows.length > 0) {
+        PROCESSED_WEBHOOK_EVENTS_DB.add(dedupeKey);
+        return { duplicate: true, eventId: dedupeKey, eventType };
+      }
+    } catch (err) {
+      console.warn('MySQL webhook dedupe lookup warning:', err.message);
+    }
+  }
+
+  let paymentRow = gatewayOrderId ? await getPaymentByGatewayOrderId(gatewayOrderId) : null;
+  if (!paymentRow && gatewayPaymentId) {
+    if (await ensureDb()) {
+      const [rows] = await dbPool.execute(`SELECT * FROM payments WHERE gateway_payment_id = ? LIMIT 1`, [gatewayPaymentId]);
+      paymentRow = rows[0] || null;
+    } else {
+      paymentRow = PAYMENTS_DB.find(p => p.gateway_payment_id === gatewayPaymentId) || null;
+    }
+  }
+
+  if (!paymentRow) {
+    PROCESSED_WEBHOOK_EVENTS_DB.add(dedupeKey);
+    return { duplicate: false, ignored: true, reason: 'Payment order not found in store', eventId: dedupeKey };
+  }
+
+  const orderId = paymentRow.order_id;
+  const order = await getUserOrderByIdFromDb(paymentRow.user_id || 0, orderId, 'ADMIN');
+
+  if (eventType === 'payment.captured' || eventType === 'order.paid') {
+    const paidPaise = Number(paymentEntity.amount || 0);
+    const expectedPaise = Math.round(Number(order.total_amount) * 100);
+    if (paidPaise > 0 && paidPaise !== expectedPaise) {
+      throw new PaymentValidationError('Webhook amount mismatch.', 400, 'AMOUNT_MISMATCH');
+    }
+    const curr = String(paymentEntity.currency || 'INR').toUpperCase();
+    if (curr !== 'INR') {
+      throw new PaymentValidationError('Webhook currency mismatch.', 400, 'CURRENCY_MISMATCH');
+    }
+
+    await savePaymentRecord({
+      order_id: order.order_id,
+      user_id: order.user_id,
+      gateway: 'RAZORPAY',
+      gateway_order_id: gatewayOrderId,
+      gateway_payment_id: gatewayPaymentId,
+      amount: Number(order.total_amount),
+      currency: 'INR',
+      payment_method: String(paymentEntity.method || 'ONLINE').toUpperCase(),
+      status: 'SUCCESS',
+      signature_verified: true,
+      failure_reason: null,
+      last_webhook_event_id: dedupeKey
+    });
+
+    if (await ensureDb()) {
+      await dbPool.execute(`UPDATE orders SET payment_status = 'SUCCESS' WHERE order_id = ?`, [order.order_id]);
+    } else {
+      const rawOrder = ORDERS_DB.find(o => o.order_id === order.order_id);
+      if (rawOrder) rawOrder.payment_status = 'SUCCESS';
+    }
+  } else if (eventType === 'payment.failed') {
+    if (order.payment_status !== 'SUCCESS') {
+      const reason = String(paymentEntity.error_description || paymentEntity.error_reason || 'Payment failed at gateway').slice(0, 400);
+      await savePaymentRecord({
+        order_id: order.order_id,
+        user_id: order.user_id,
+        gateway: 'RAZORPAY',
+        gateway_order_id: gatewayOrderId,
+        gateway_payment_id: gatewayPaymentId,
+        amount: Number(order.total_amount),
+        currency: 'INR',
+        payment_method: String(paymentEntity.method || 'ONLINE').toUpperCase(),
+        status: 'FAILED',
+        signature_verified: true,
+        failure_reason: reason,
+        last_webhook_event_id: dedupeKey
+      });
+      if (await ensureDb()) {
+        await dbPool.execute(`UPDATE orders SET payment_status = 'FAILED' WHERE order_id = ? AND payment_status != 'SUCCESS'`, [order.order_id]);
+      } else {
+        const rawOrder = ORDERS_DB.find(o => o.order_id === order.order_id);
+        if (rawOrder && rawOrder.payment_status !== 'SUCCESS') rawOrder.payment_status = 'FAILED';
+      }
+    }
+  } else if (eventType === 'refund.processed') {
+    await savePaymentRecord({
+      order_id: order.order_id,
+      user_id: order.user_id,
+      gateway: 'RAZORPAY',
+      gateway_order_id: gatewayOrderId,
+      gateway_payment_id: gatewayPaymentId,
+      amount: Number(order.total_amount),
+      currency: 'INR',
+      payment_method: paymentRow.payment_method || 'ONLINE',
+      status: 'REFUNDED',
+      signature_verified: true,
+      failure_reason: null,
+      last_webhook_event_id: dedupeKey
+    });
+    if (await ensureDb()) {
+      await dbPool.execute(`UPDATE orders SET payment_status = 'REFUNDED' WHERE order_id = ?`, [order.order_id]);
+    } else {
+      const rawOrder = ORDERS_DB.find(o => o.order_id === order.order_id);
+      if (rawOrder) rawOrder.payment_status = 'REFUNDED';
+    }
+  }
+
+  PROCESSED_WEBHOOK_EVENTS_DB.add(dedupeKey);
+  return { duplicate: false, eventId: dedupeKey, eventType, orderId: order.order_id };
+};
+
+export const adminMarkCodCollectedInDb = async (orderId) => {
+  const normalizedOrderId = String(orderId || '').trim();
+  if (!normalizedOrderId) {
+    throw new PaymentValidationError('Order ID is required.', 400, 'INVALID_ORDER_ID');
+  }
+  const order = await getUserOrderByIdFromDb(0, normalizedOrderId, 'ADMIN');
+  if (order.payment_method !== 'COD') {
+    throw new PaymentValidationError('Only COD orders can be marked as cash collected.', 400, 'NOT_COD_ORDER');
+  }
+  if (order.order_status === 'CANCELLED') {
+    throw new PaymentValidationError('Cancelled orders cannot be marked as collected.', 400, 'ORDER_CANCELLED');
+  }
+  if (order.payment_status === 'SUCCESS') {
+    throw new PaymentValidationError('COD payment is already marked as collected.', 409, 'ALREADY_PAID');
+  }
+
+  return await adminUpdateOrderStatusInDb(normalizedOrderId, { paymentStatus: 'SUCCESS' });
 };

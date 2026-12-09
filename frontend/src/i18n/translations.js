@@ -211,7 +211,7 @@ export const TRANSLATIONS = {
       codTitle: 'Cash on Delivery (COD)',
       codDesc: 'Pay cash when your pickle jar reaches your doorstep.',
       onlineTitle: 'UPI / Debit Card / NetBanking',
-      onlineDesc: 'Instant secure online payment simulation.',
+      onlineDesc: 'Secure online payments powered by Razorpay (UPI, Cards, NetBanking).',
       orderItems: 'Order Items',
       subtotal: 'Subtotal:',
       discount: 'Discount:',
@@ -220,7 +220,9 @@ export const TRANSLATIONS = {
       placingOrder: 'Placing Order...',
       confirmOrder: 'Confirm & Place Order 🛒',
       viewOrders: 'View My Orders →',
-      orderError: 'Failed to place order. Please check item availability.'
+      orderError: 'Failed to place order. Please check item availability.',
+      retryPayment: 'Retry Online Payment',
+      paymentFailedNotice: 'Order created, but online payment was not completed. Retry below or from My Orders.'
     },
     orders: {
       breadcrumb: 'My Orders',
@@ -235,7 +237,10 @@ export const TRANSLATIONS = {
       cancelling: 'Cancelling...',
       cancelConfirm: 'Are you sure you want to cancel this order?',
       cancelError: 'Could not cancel order.',
-      loadError: 'Failed to load orders.'
+      loadError: 'Failed to load orders.',
+      payNow: 'Pay Online Now',
+      retryPayment: 'Retry Payment',
+      verifyingPayment: 'Verifying Payment...'
     },
     auth: {
       loginTitle: 'Welcome Back',
@@ -621,7 +626,7 @@ export const TRANSLATIONS = {
       codTitle: 'క్యాష్ ఆన్ డెలివరీ (COD)',
       codDesc: 'మీ ఇంటి వద్ద ఊరగాయ జాడీ అందిన తర్వాత నగదు చెల్లించండి.',
       onlineTitle: 'UPI / డెబిట్ కార్డ్ / నెట్‌బ్యాంకింగ్',
-      onlineDesc: 'తక్షణ సురక్షిత ఆన్‌లైన్ చెల్లింపు విధానం.',
+      onlineDesc: 'Razorpay ద్వారా సురక్షిత ఆన్‌లైన్ చెల్లింపు (UPI, కార్డులు, నెట్‌బ్యాంకింగ్).',
       orderItems: 'ఆర్డర్ వస్తువులు',
       subtotal: 'ఉప మొత్తం:',
       discount: 'తగ్గింపు:',
@@ -630,7 +635,9 @@ export const TRANSLATIONS = {
       placingOrder: 'ఆర్డర్ నమోదు అవుతోంది...',
       confirmOrder: 'ఆర్డర్ నిర్ధారించండి 🛒',
       viewOrders: 'నా ఆర్డర్లు చూడండి →',
-      orderError: 'ఆర్డర్ నమోదు చేయడంలో విఫలమైంది. దయచేసి స్టాక్ అందుబాటును సరిచూడండి.'
+      orderError: 'ఆర్డర్ నమోదు చేయడంలో విఫలమైంది. దయచేసి స్టాక్ అందుబాటును సరిచూడండి.',
+      retryPayment: 'మళ్ళీ ఆన్‌లైన్ చెల్లింపు చేయండి',
+      paymentFailedNotice: 'ఆర్డర్ నమోదు చేయబడింది, కానీ ఆన్‌లైన్ చెల్లింపు పూర్తికాలేదు. క్రింద లేదా నా ఆర్డర్లలో మళ్ళీ ప్రయత్నించండి.'
     },
     orders: {
       breadcrumb: 'నా ఆర్డర్లు',
@@ -645,7 +652,10 @@ export const TRANSLATIONS = {
       cancelling: 'రద్దు చేస్తోంది...',
       cancelConfirm: 'మీరు ఖచ్చితంగా ఈ ఆర్డర్‌ను రద్దు చేయాలనుకుంటున్నారా?',
       cancelError: 'ఆర్డర్ రద్దు చేయలేకపోయాము.',
-      loadError: 'ఆర్డర్లు లోడ్ చేయడంలో విఫలమైంది.'
+      loadError: 'ఆర్డర్లు లోడ్ చేయడంలో విఫలమైంది.',
+      payNow: 'ఇప్పుడే ఆన్‌లైన్ చెల్లించండి',
+      retryPayment: 'మళ్ళీ చెల్లించండి',
+      verifyingPayment: 'చెల్లింపు పరిశీలిస్తున్నాము...'
     },
     auth: {
       loginTitle: 'తిరిగి స్వాగతం',
