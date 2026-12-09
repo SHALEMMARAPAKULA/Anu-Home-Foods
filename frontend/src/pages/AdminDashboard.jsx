@@ -14,12 +14,18 @@ import Loading from '../components/Loading';
 const AdminDashboard = () => {
   const { token } = useAuth();
   const [state, setState] = useState({ loading: true, data: null, error: null, forbidden: false });
+  const [thresholdInput, setThresholdInput] = useState('5');
+  const [thresholdSaving, setThresholdSaving] = useState(false);
+  const [thresholdMsg, setThresholdMsg] = useState(null);
 
   const loadDashboard = async () => {
     setState(prev => ({ ...prev, loading: true, error: null }));
     const res = await api.getAdminDashboard(token);
     if (res && res.success) {
       setState({ loading: false, data: res, error: null, forbidden: false });
+      if (res.stats?.lowStockThreshold !== undefined) {
+        setThresholdInput(String(res.stats.lowStockThreshold));
+      }
     } else {
       setState({
         loading: false,
@@ -27,6 +33,20 @@ const AdminDashboard = () => {
         error: res?.message || 'Access denied.',
         forbidden: res?.status === 401 || res?.status === 403
       });
+    }
+  };
+
+  const handleSaveThreshold = async (e) => {
+    e.preventDefault();
+    setThresholdSaving(true);
+    setThresholdMsg(null);
+    const res = await api.updateLowStockThreshold(Number(thresholdInput), token);
+    setThresholdSaving(false);
+    if (res && res.success) {
+      setThresholdMsg(`Low-stock threshold updated to ${res.low_stock_threshold} units.`);
+      await loadDashboard();
+    } else {
+      setThresholdMsg(res?.message || 'Failed to update threshold.');
     }
   };
 
@@ -71,7 +91,9 @@ const AdminDashboard = () => {
     { label: 'Total Customers', value: s.totalCustomers ?? 0, accent: 'var(--dark-brown)' },
     { label: 'Total Revenue', value: `₹${s.revenue ?? 0}`, accent: 'var(--chili-red)' },
     { label: 'Pending Payments', value: `${s.pendingPaymentsCount ?? 0} (₹${s.pendingPaymentsAmount ?? 0})`, accent: '#b91c1c' },
-    { label: 'Low-Stock Alerts', value: s.lowStockCount ?? 0, accent: (s.lowStockCount ?? 0) > 0 ? '#dc2626' : 'var(--pickle-green)' }
+    { label: 'Total Stock', value: `${s.totalStock ?? 0} units`, accent: 'var(--pickle-green)' },
+    { label: `Low Stock (≤ ${s.lowStockThreshold ?? 5})`, value: s.lowStockCount ?? 0, accent: (s.lowStockCount ?? 0) > 0 ? '#b45309' : 'var(--pickle-green)' },
+    { label: 'Out of Stock', value: s.outOfStockCount ?? 0, accent: (s.outOfStockCount ?? 0) > 0 ? '#dc2626' : 'var(--pickle-green)' }
   ];
 
   return (
@@ -94,20 +116,45 @@ const AdminDashboard = () => {
         ))}
       </div>
 
-      {/* Low Stock Products Table */}
+      {/* Low Stock & Out-of-Stock Variants Table */}
       <div className="admin-panel">
-        <div className="admin-toolbar">
+        <div className="admin-toolbar" style={{ flexWrap: 'wrap', gap: '12px' }}>
           <h2 style={{ margin: 0, fontSize: '1.15rem', color: 'var(--dark-brown)', display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <AlertTriangle size={19} color="#d97706" /> Low-Stock Products (≤ 20 units)
+            <AlertTriangle size={19} color="#d97706" /> Low-Stock & Out-of-Stock Variants (≤ {s.lowStockThreshold ?? 5} units)
           </h2>
-          <Link to="/admin/products" className="admin-btn-sm">
-            Manage Inventory <ArrowRight size={14} />
-          </Link>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            <form onSubmit={handleSaveThreshold} style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <label htmlFor="low-stock-threshold-input" style={{ fontSize: '0.84rem', fontWeight: 600, color: '#55483c' }}>
+                Alert Threshold:
+              </label>
+              <input
+                id="low-stock-threshold-input"
+                type="number"
+                min="0"
+                max="1000"
+                className="form-input"
+                style={{ width: '74px', padding: '5px 8px' }}
+                value={thresholdInput}
+                onChange={(e) => setThresholdInput(e.target.value)}
+              />
+              <button type="submit" className="admin-btn-sm admin-btn-success" disabled={thresholdSaving}>
+                {thresholdSaving ? 'Saving...' : 'Update'}
+              </button>
+            </form>
+            <Link to="/admin/products" className="admin-btn-sm">
+              Manage Inventory <ArrowRight size={14} />
+            </Link>
+          </div>
         </div>
+        {thresholdMsg && (
+          <p style={{ fontSize: '0.85rem', color: 'var(--pickle-green)', fontWeight: 600, marginTop: 0, marginBottom: '12px' }}>
+            {thresholdMsg}
+          </p>
+        )}
 
         {(s.lowStockProducts || []).length === 0 ? (
           <p style={{ color: 'var(--pickle-green)', fontWeight: 600, margin: 0 }}>
-            All active pickle variants are well stocked.
+            All pickle variants are stocked above {s.lowStockThreshold ?? 5} units.
           </p>
         ) : (
           <div className="admin-table-wrap">
@@ -117,24 +164,39 @@ const AdminDashboard = () => {
                   <th>Product</th>
                   <th>Variant</th>
                   <th>Stock Left</th>
+                  <th>Inventory State</th>
                   <th>Status</th>
                 </tr>
               </thead>
               <tbody>
-                {s.lowStockProducts.map(item => (
-                  <tr key={`${item.productId}-${item.variantId}`}>
-                    <td style={{ fontWeight: 700 }}>{item.productName}</td>
-                    <td>{item.variantName}</td>
-                    <td style={{ fontWeight: 800, color: item.stock_quantity === 0 ? '#991b1b' : '#b45309' }}>
-                      {item.stock_quantity}
-                    </td>
-                    <td>
-                      <span className="admin-badge" style={{ background: item.is_active ? '#fef3c7' : '#f3f4f6', color: item.is_active ? '#92400e' : '#6b7280' }}>
-                        {item.is_active ? 'Active' : 'Inactive'}
-                      </span>
-                    </td>
-                  </tr>
-                ))}
+                {s.lowStockProducts.map(item => {
+                  const isOos = item.stock_quantity === 0 || item.stockStatus === 'OUT_OF_STOCK';
+                  return (
+                    <tr key={`${item.productId}-${item.variantId}`}>
+                      <td style={{ fontWeight: 700 }}>{item.productName}</td>
+                      <td>{item.variantName}</td>
+                      <td style={{ fontWeight: 800, color: isOos ? '#991b1b' : '#b45309' }}>
+                        {item.stock_quantity}
+                      </td>
+                      <td>
+                        <span
+                          className="admin-badge"
+                          style={{
+                            background: isOos ? '#fef2f2' : '#fef3c7',
+                            color: isOos ? '#991b1b' : '#92400e'
+                          }}
+                        >
+                          {isOos ? 'Out of Stock' : 'Low Stock'}
+                        </span>
+                      </td>
+                      <td>
+                        <span className="admin-badge" style={{ background: item.is_active ? '#f0fdf4' : '#f3f4f6', color: item.is_active ? '#166534' : '#6b7280' }}>
+                          {item.is_active ? 'Active' : 'Inactive'}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

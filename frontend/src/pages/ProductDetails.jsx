@@ -43,6 +43,14 @@ const ProductDetails = () => {
 
       if (res.success && res.data) {
         setProduct(res.data);
+        const variantsList = Array.isArray(res.data.variants) ? res.data.variants : [];
+        const preferred =
+          variantsList.find(v => String(v.variant_name).toLowerCase() === '500g' && v.stockStatus !== 'OUT_OF_STOCK') ||
+          variantsList.find(v => v.stockStatus !== 'OUT_OF_STOCK') ||
+          variantsList[0];
+        if (preferred?.variant_name) {
+          setSelectedWeight(preferred.variant_name);
+        }
 
         // Fetch related products
         const allRes = await api.getProducts({ category: res.data.category });
@@ -92,9 +100,15 @@ const ProductDetails = () => {
 
   const calculatedPrice = localizedProduct.weightPrices?.[selectedWeight] || localizedProduct.price;
   const isFavorite = isInWishlist(product.id);
+  const selectedVariant = Array.isArray(product.variants)
+    ? product.variants.find(v => String(v.variant_name).toLowerCase() === String(selectedWeight).toLowerCase())
+    : null;
+  const selectedStockStatus = selectedVariant?.stockStatus || product.stockStatus || 'IN_STOCK';
+  const isSelectedOutOfStock = selectedStockStatus === 'OUT_OF_STOCK' || selectedVariant?.is_active === false;
+  const isSelectedLowStock = selectedStockStatus === 'LOW_STOCK';
 
   const handleAddToCart = async () => {
-    if (isUpdatingCart) return;
+    if (isUpdatingCart || isSelectedOutOfStock) return;
     setActionError(null);
     setIsUpdatingCart(true);
     const res = await addToCart(product, selectedWeight, quantity);
@@ -110,7 +124,7 @@ const ProductDetails = () => {
   };
 
   const handleBuyNow = async () => {
-    if (isUpdatingCart) return;
+    if (isUpdatingCart || isSelectedOutOfStock) return;
     setActionError(null);
     setIsUpdatingCart(true);
     const res = await addToCart(product, selectedWeight, quantity);
@@ -218,6 +232,19 @@ const ProductDetails = () => {
               <span className="details-price">₹{calculatedPrice}</span>
               {localizedProduct.oldPrice && <span className="details-old-price">₹{localizedProduct.oldPrice}</span>}
               <span style={{ fontSize: '0.85rem', color: 'var(--pickle-green)', fontWeight: 700 }}>{t('productDetails.inclusiveTaxes')}</span>
+              <span
+                style={{
+                  fontSize: '0.8rem',
+                  fontWeight: 700,
+                  padding: '4px 10px',
+                  borderRadius: '999px',
+                  background: isSelectedOutOfStock ? '#fef2f2' : isSelectedLowStock ? '#fef3c7' : '#f0fdf4',
+                  color: isSelectedOutOfStock ? '#991b1b' : isSelectedLowStock ? '#92400e' : '#166534',
+                  border: `1px solid ${isSelectedOutOfStock ? '#fecaca' : isSelectedLowStock ? '#fde68a' : '#bbf7d0'}`
+                }}
+              >
+                {isSelectedOutOfStock ? t('common.outOfStock') : isSelectedLowStock ? t('common.lowStock') : t('common.inStock')}
+              </span>
             </div>
 
             <p className="details-short-desc">{localizedProduct.shortDescription}</p>
@@ -226,15 +253,23 @@ const ProductDetails = () => {
             <div className="selector-group">
               <span className="selector-label">{t('productDetails.selectWeight')}</span>
               <div className="weight-options">
-                {localizedProduct.weights?.map((w) => (
-                  <button
-                    key={w}
-                    className={`btn-weight ${selectedWeight === w ? 'active' : ''}`}
-                    onClick={() => setSelectedWeight(w)}
-                  >
-                    {w} - ₹{localizedProduct.weightPrices?.[w] || localizedProduct.price}
-                  </button>
-                ))}
+                {localizedProduct.weights?.map((w) => {
+                  const variantMeta = Array.isArray(product.variants)
+                    ? product.variants.find(v => String(v.variant_name).toLowerCase() === String(w).toLowerCase())
+                    : null;
+                  const variantOos = variantMeta && (variantMeta.stockStatus === 'OUT_OF_STOCK' || variantMeta.is_active === false);
+                  return (
+                    <button
+                      key={w}
+                      className={`btn-weight ${selectedWeight === w ? 'active' : ''}`}
+                      onClick={() => setSelectedWeight(w)}
+                      style={variantOos ? { opacity: 0.65 } : undefined}
+                    >
+                      {w} - ₹{localizedProduct.weightPrices?.[w] || localizedProduct.price}
+                      {variantOos ? ` (${t('common.outOfStock')})` : ''}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -252,15 +287,29 @@ const ProductDetails = () => {
             <div className="details-actions">
               <button
                 className="btn-primary-gradient"
-                style={{ flex: 1, padding: '14px', justifyContent: 'center' }}
+                disabled={isUpdatingCart || isSelectedOutOfStock}
+                style={{
+                  flex: 1,
+                  padding: '14px',
+                  justifyContent: 'center',
+                  ...(isSelectedOutOfStock ? { opacity: 0.6, cursor: 'not-allowed', background: '#9ca3af' } : {})
+                }}
                 onClick={handleAddToCart}
               >
-                <ShoppingBag size={18} /> {t('common.addToCart')}
+                <ShoppingBag size={18} /> {isSelectedOutOfStock ? t('common.outOfStock') : t('common.addToCart')}
               </button>
 
               <button
                 className="btn-secondary-outline"
-                style={{ flex: 1, padding: '14px', textAlign: 'center', borderColor: 'var(--chili-red)', color: 'var(--chili-red)' }}
+                disabled={isUpdatingCart || isSelectedOutOfStock}
+                style={{
+                  flex: 1,
+                  padding: '14px',
+                  textAlign: 'center',
+                  borderColor: isSelectedOutOfStock ? '#9ca3af' : 'var(--chili-red)',
+                  color: isSelectedOutOfStock ? '#6b7280' : 'var(--chili-red)',
+                  ...(isSelectedOutOfStock ? { opacity: 0.6, cursor: 'not-allowed' } : {})
+                }}
                 onClick={handleBuyNow}
               >
                 {t('productDetails.buyNow')}

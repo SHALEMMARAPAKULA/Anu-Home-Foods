@@ -699,7 +699,15 @@ export const api = {
   createAdminDeliveryZone: (payload, token) =>
     api.adminRequest('/delivery', { method: 'POST', body: payload }, token),
   updateAdminDeliveryZone: (zoneId, payload, token) =>
-    api.adminRequest(`/delivery/${zoneId}`, { method: 'PUT', body: payload }, token)
+    api.adminRequest(`/delivery/${zoneId}`, { method: 'PUT', body: payload }, token),
+
+  getAdminInventory: (token) => api.adminRequest('/inventory', { method: 'GET' }, token),
+  updateLowStockThreshold: (threshold, token) =>
+    api.adminRequest('/inventory/settings', { method: 'PUT', body: { low_stock_threshold: Number(threshold) } }, token),
+  adjustAdminVariantStock: (variantId, payload, token) =>
+    api.adminRequest(`/inventory/variants/${variantId}`, { method: 'PATCH', body: payload }, token),
+  deactivateOutOfStockVariants: (productId = null, token = null) =>
+    api.adminRequest('/inventory/deactivate-out-of-stock', { method: 'POST', body: { productId } }, token)
 };
 
 export default api;
