@@ -167,9 +167,22 @@ export const CartProvider = ({ children }) => {
       return { success: false, message: errorMsg, status: res?.status };
     }
 
-    // Guest cart (localStorage)
-    const maxStock = Number(product.stock ?? 50);
+    // Guest cart (localStorage) — stockStatus enforced; exact stock validated on login/checkout
+    const matchedVariant = Array.isArray(product.variants)
+      ? product.variants.find(v => String(v.variant_name).toLowerCase() === String(selectedWeight).toLowerCase())
+      : null;
+    const effectiveStatus = matchedVariant?.stockStatus || product.stockStatus || 'IN_STOCK';
+    const hasNumericStock = matchedVariant?.stock_quantity !== undefined || product.stock !== undefined;
+    const maxStock = hasNumericStock
+      ? Number(matchedVariant?.stock_quantity ?? product.stock ?? 50)
+      : 99;
     let validationError = null;
+
+    if (effectiveStatus === 'OUT_OF_STOCK' || matchedVariant?.is_active === false) {
+      const oosMsg = `${product.name} (${selectedWeight}) is currently out of stock.`;
+      setCartError(oosMsg);
+      return { success: false, message: oosMsg };
+    }
 
     setCartItems(prev => {
       const existingIndex = prev.findIndex(
@@ -181,7 +194,7 @@ export const CartProvider = ({ children }) => {
       if (maxStock <= 0 || desiredQty > maxStock) {
         validationError = maxStock <= 0
           ? `${product.name} (${selectedWeight}) is currently out of stock.`
-          : `Only ${maxStock} units available in stock for ${product.name} (${selectedWeight}).`;
+          : `Insufficient stock for ${product.name} (${selectedWeight}). Please reduce quantity.`;
         return prev;
       }
 
@@ -279,9 +292,9 @@ export const CartProvider = ({ children }) => {
     setCartItems(prev =>
       prev.map(item => {
         if (item.id !== productId || item.selectedWeight !== selectedWeight) return item;
-        const maxStock = Number(item.stock ?? 99);
-        if (quantity > maxStock) {
-          validationError = `Only ${maxStock} units available in stock for ${item.name} (${selectedWeight}).`;
+        const maxStock = item.stock !== undefined ? Number(item.stock) : 99;
+        if (item.stockStatus === 'OUT_OF_STOCK' || quantity > maxStock) {
+          validationError = `Insufficient stock for ${item.name} (${selectedWeight}). Please reduce quantity.`;
           return item;
         }
         return { ...item, quantity };

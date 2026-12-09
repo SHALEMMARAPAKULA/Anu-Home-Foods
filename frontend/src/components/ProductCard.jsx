@@ -18,6 +18,19 @@ const ProductCard = ({ product }) => {
   const localizedProduct = getLocalizedProduct(product);
   const isFavorite = isInWishlist(product.id);
 
+  // Determine default variant & customer-safe stock status (never expose numeric stock quantity)
+  const activeVariants = Array.isArray(product.variants)
+    ? product.variants.filter(v => v.is_active !== false)
+    : [];
+  const defaultVariant =
+    activeVariants.find(v => String(v.variant_name).toLowerCase() === '500g' && v.stockStatus !== 'OUT_OF_STOCK') ||
+    activeVariants.find(v => v.stockStatus !== 'OUT_OF_STOCK') ||
+    activeVariants[0] ||
+    null;
+  const stockStatus = product.stockStatus || defaultVariant?.stockStatus || 'IN_STOCK';
+  const isOutOfStock = stockStatus === 'OUT_OF_STOCK' || product.inStock === false;
+  const isLowStock = stockStatus === 'LOW_STOCK';
+
   const handleToggleWishlist = async () => {
     if (togglingWishlist) return;
     setTogglingWishlist(true);
@@ -30,10 +43,10 @@ const ProductCard = ({ product }) => {
   };
 
   const handleQuickAdd = async () => {
-    if (adding) return;
+    if (adding || isOutOfStock) return;
     setAdding(true);
     setCardError(null);
-    const res = await addToCart(product, '500g', 1);
+    const res = await addToCart(product, defaultVariant?.variant_name || '500g', 1);
     setAdding(false);
     if (res && res.success === false) {
       setCardError(res.message);
@@ -86,19 +99,41 @@ const ProductCard = ({ product }) => {
 
         <Rating rating={localizedProduct.rating} reviewsCount={localizedProduct.reviewsCount} />
 
-        <div className="price-wrapper">
-          <span className="current-price">₹{localizedProduct.price}</span>
-          {localizedProduct.oldPrice && <span className="old-price">₹{localizedProduct.oldPrice}</span>}
+        <div className="price-wrapper" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+          <div>
+            <span className="current-price">₹{localizedProduct.price}</span>
+            {localizedProduct.oldPrice && <span className="old-price">₹{localizedProduct.oldPrice}</span>}
+          </div>
+          <span
+            style={{
+              fontSize: '0.72rem',
+              fontWeight: 700,
+              padding: '3px 8px',
+              borderRadius: '999px',
+              background: isOutOfStock ? '#fef2f2' : isLowStock ? '#fef3c7' : '#f0fdf4',
+              color: isOutOfStock ? '#991b1b' : isLowStock ? '#92400e' : '#166534',
+              border: `1px solid ${isOutOfStock ? '#fecaca' : isLowStock ? '#fde68a' : '#bbf7d0'}`
+            }}
+          >
+            {isOutOfStock ? t('common.outOfStock') : isLowStock ? t('common.lowStock') : t('common.inStock')}
+          </span>
         </div>
 
         <div className="card-actions">
           <button
             className="btn-card-add"
-            disabled={adding}
+            disabled={adding || isOutOfStock}
             onClick={handleQuickAdd}
+            style={isOutOfStock ? { opacity: 0.6, cursor: 'not-allowed', background: '#9ca3af' } : undefined}
           >
             {justAdded ? <Check size={15} /> : <ShoppingBag size={15} />}{' '}
-            {adding ? t('common.addingToCart') : justAdded ? t('common.added') : t('common.addToCart')}
+            {isOutOfStock
+              ? t('common.outOfStock')
+              : adding
+                ? t('common.addingToCart')
+                : justAdded
+                  ? t('common.added')
+                  : t('common.addToCart')}
           </button>
           <Link to={`/product/${localizedProduct.id}`} className="btn-card-view" title={t('common.viewDetails')}>
             <Eye size={15} />

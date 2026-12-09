@@ -218,3 +218,15 @@ CREATE TABLE IF NOT EXISTS notifications (
     FOREIGN KEY (order_id) REFERENCES orders(order_id) ON DELETE CASCADE,
     INDEX idx_notification_user (user_id, is_read)
 );
+
+-- -------------------------------------------------------
+-- 12. Store Settings Table (Inventory Low-Stock Threshold)
+-- -------------------------------------------------------
+CREATE TABLE IF NOT EXISTS store_settings (
+    setting_key VARCHAR(50) PRIMARY KEY,
+    setting_value VARCHAR(100) NOT NULL,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+);
+
+INSERT IGNORE INTO store_settings (setting_key, setting_value)
+VALUES ('low_stock_threshold', '5');

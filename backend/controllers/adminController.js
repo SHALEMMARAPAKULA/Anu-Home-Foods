@@ -22,7 +22,12 @@ import {
   getAdminPaymentsFromDb,
   getAdminDeliveryZonesFromDb,
   adminCreateDeliveryZoneInDb,
-  adminUpdateDeliveryZoneInDb
+  adminUpdateDeliveryZoneInDb,
+  getLowStockThresholdFromDb,
+  updateLowStockThresholdInDb,
+  getAdminInventoryOverviewFromDb,
+  adminAdjustVariantStockInDb,
+  adminDeactivateOutOfStockVariantsInDb
 } from '../config/db.js';
 
 const handleAdminError = (res, err, fallbackMessage) => {
@@ -287,5 +292,63 @@ export const updateAdminDeliveryZone = async (req, res) => {
     });
   } catch (err) {
     return handleAdminError(res, err, 'Failed to update delivery zone.');
+  }
+};
+
+// ------------------ INVENTORY MANAGEMENT ------------------
+export const getAdminInventory = async (req, res) => {
+  try {
+    const overview = await getAdminInventoryOverviewFromDb();
+    return res.json({
+      success: true,
+      ...overview
+    });
+  } catch (err) {
+    return handleAdminError(res, err, 'Failed to load inventory overview.');
+  }
+};
+
+export const updateAdminInventorySettings = async (req, res) => {
+  try {
+    const rawThreshold = req.body?.low_stock_threshold ?? req.body?.lowStockThreshold;
+    const threshold = await updateLowStockThresholdInDb(rawThreshold);
+    const overview = await getAdminInventoryOverviewFromDb();
+    return res.json({
+      success: true,
+      message: `Low-stock threshold updated to ${threshold}.`,
+      low_stock_threshold: threshold,
+      ...overview
+    });
+  } catch (err) {
+    return handleAdminError(res, err, 'Failed to update inventory threshold settings.');
+  }
+};
+
+export const adjustAdminInventoryStock = async (req, res) => {
+  try {
+    const result = await adminAdjustVariantStockInDb(req.params.variantId, req.body || {});
+    return res.json({
+      success: true,
+      message: 'Variant inventory updated successfully.',
+      data: result.updatedItem,
+      overview: result.overview
+    });
+  } catch (err) {
+    return handleAdminError(res, err, 'Failed to update variant inventory.');
+  }
+};
+
+export const deactivateOutOfStockVariants = async (req, res) => {
+  try {
+    const productId = req.body?.productId || null;
+    const result = await adminDeactivateOutOfStockVariantsInDb(productId);
+    return res.json({
+      success: true,
+      message: `${result.deactivatedCount} out-of-stock variant(s) deactivated.`,
+      deactivatedCount: result.deactivatedCount,
+      overview: result.overview
+    });
+  } catch (err) {
+    return handleAdminError(res, err, 'Failed to deactivate out-of-stock variants.');
   }
 };

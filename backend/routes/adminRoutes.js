@@ -23,7 +23,11 @@ import {
   getAdminPayments,
   getAdminDeliveryZones,
   createAdminDeliveryZone,
-  updateAdminDeliveryZone
+  updateAdminDeliveryZone,
+  getAdminInventory,
+  updateAdminInventorySettings,
+  adjustAdminInventoryStock,
+  deactivateOutOfStockVariants
 } from '../controllers/adminController.js';
 
 const router = express.Router();
@@ -57,5 +61,11 @@ router.get('/payments', getAdminPayments);
 router.get('/delivery', getAdminDeliveryZones);
 router.post('/delivery', createAdminDeliveryZone);
 router.put('/delivery/:zoneId', updateAdminDeliveryZone);
+
+// Inventory management
+router.get('/inventory', getAdminInventory);
+router.put('/inventory/settings', updateAdminInventorySettings);
+router.patch('/inventory/variants/:variantId', adjustAdminInventoryStock);
+router.post('/inventory/deactivate-out-of-stock', deactivateOutOfStockVariants);
 
 export default router;

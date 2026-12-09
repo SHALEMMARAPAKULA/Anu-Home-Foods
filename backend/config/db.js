@@ -268,6 +268,10 @@ export const DELIVERY_ZONES_DB = [
   { id: 6, zone_name: 'Tirupati Temple Zone', pincode: '517501', delivery_fee: 60.00, estimated_hours: 72, bulk_free_delivery_threshold: 600.00, is_active: true }
 ];
 
+const INVENTORY_SETTINGS_DB = {
+  low_stock_threshold: 5
+};
+
 // Optional test hook to simulate database failure mid-transaction
 let orderFailureSimulator = null;
 export const setOrderFailureSimulator = (fn) => {
@@ -282,6 +286,7 @@ let lastLoggedReason = null;
 let cartSchemaChecked = false;
 let orderSchemaChecked = false;
 let notificationSchemaChecked = false;
+let inventorySchemaChecked = false;
 let catalogSyncedToDb = false;
 
 const syncCatalogToDb = async (conn) => {
@@ -401,11 +406,22 @@ const initDbPool = async () => {
     lastLoggedReason = null;
     console.log('✅ MySQL Database Connected successfully');
 
-    if (!cartSchemaChecked || !orderSchemaChecked || !notificationSchemaChecked) {
+    if (!cartSchemaChecked || !orderSchemaChecked || !notificationSchemaChecked || !inventorySchemaChecked) {
       cartSchemaChecked = true;
       orderSchemaChecked = true;
       notificationSchemaChecked = true;
+      inventorySchemaChecked = true;
       try {
+        await conn.execute(
+          `CREATE TABLE IF NOT EXISTS store_settings (
+             setting_key VARCHAR(50) PRIMARY KEY,
+             setting_value VARCHAR(100) NOT NULL,
+             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+           )`
+        ).catch(() => {});
+        await conn.execute(
+          `INSERT IGNORE INTO store_settings (setting_key, setting_value) VALUES ('low_stock_threshold', '5')`
+        ).catch(() => {});
         // Fast metadata check via INFORMATION_SCHEMA so warm/existing schemas avoid 5+ cold-start ALTER queries
         const [cols] = await conn.execute(
           `SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE
@@ -638,13 +654,158 @@ export const getAllUsersFromDb = async () => {
 // =======================================================
 // 2. Products & Variants Repository
 // =======================================================
-const mapDbProductWithVariants = (dbRow, base, variants = []) => {
+// =======================================================
+// 2. Products Repository (Catalog Read + Inventory Helpers)
+// =======================================================
+export const computeStockStatus = (stockQuantity, threshold = 5) => {
+  const qty = Number(stockQuantity ?? 0);
+  const limit = Number.isFinite(Number(threshold)) ? Number(threshold) : 5;
+  if (qty <= 0) return 'OUT_OF_STOCK';
+  if (qty <= limit) return 'LOW_STOCK';
+  return 'IN_STOCK';
+};
+
+export const formatStockLabel = (stockStatus) => {
+  if (stockStatus === 'OUT_OF_STOCK') return 'Out of Stock';
+  if (stockStatus === 'LOW_STOCK') return 'Low Stock';
+  return 'In Stock';
+};
+
+export const getLowStockThresholdFromDb = async () => {
+  if (await ensureDb()) {
+    try {
+      const [rows] = await dbPool.execute(
+        `SELECT setting_value FROM store_settings WHERE setting_key = 'low_stock_threshold'`
+      );
+      if (rows[0]) {
+        const parsed = Number(rows[0].setting_value);
+        if (Number.isInteger(parsed) && parsed >= 0) {
+          INVENTORY_SETTINGS_DB.low_stock_threshold = parsed;
+          return parsed;
+        }
+      }
+    } catch (err) {
+      console.warn('MySQL getLowStockThreshold error:', err.message);
+    }
+  }
+  return Number(INVENTORY_SETTINGS_DB.low_stock_threshold ?? 5);
+};
+
+export const updateLowStockThresholdInDb = async (rawThreshold) => {
+  const num = Number(rawThreshold);
+  if (!Number.isInteger(num) || num < 0 || num > 1000) {
+    throw new AdminValidationError(
+      'Low-stock threshold must be an integer between 0 and 1000.',
+      400,
+      'INVALID_THRESHOLD'
+    );
+  }
+  if (await ensureDb()) {
+    try {
+      await dbPool.execute(
+        `INSERT INTO store_settings (setting_key, setting_value)
+         VALUES ('low_stock_threshold', ?)
+         ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
+        [String(num)]
+      );
+    } catch (err) {
+      console.warn('MySQL updateLowStockThreshold error:', err.message);
+    }
+  }
+  INVENTORY_SETTINGS_DB.low_stock_threshold = num;
+  return num;
+};
+
+const syncInMemoryProductVariantStock = (product) => {
+  if (!product) return {};
+  const weights = Array.isArray(product.weights) && product.weights.length > 0
+    ? product.weights
+    : ['250g', '500g', '1kg'];
+
+  // Honor direct mutations to product.stock by external tests
+  if (
+    product.variantStock &&
+    product._synced500Stock !== undefined &&
+    Number(product.stock) !== Number(product._synced500Stock)
+  ) {
+    const newBase = Number(product.stock ?? 0);
+    if (product.variantStock['500g'] !== undefined) {
+      product.variantStock['500g'] = newBase;
+    } else if (weights[0]) {
+      product.variantStock[weights[0]] = newBase;
+    }
+    product._synced500Stock = newBase;
+  }
+
+  const resolvedMap = {};
+  for (const w of weights) {
+    resolvedMap[w] = Number(product.variantStock?.[w] ?? product.stock ?? 0);
+  }
+  return resolvedMap;
+};
+
+const adjustInMemoryProductVariantStock = (product, weightName, delta) => {
+  if (!product) return;
+  const weights = Array.isArray(product.weights) && product.weights.length > 0
+    ? product.weights
+    : ['250g', '500g', '1kg'];
+  const currentMap = syncInMemoryProductVariantStock(product);
+  product.variantStock = { ...currentMap };
+  const targetWeight = product.variantStock[weightName] !== undefined ? weightName : weights[0];
+  product.variantStock[targetWeight] = Math.max(0, Number(product.variantStock[targetWeight] ?? 0) + Number(delta));
+
+  const primaryWeight = product.variantStock['500g'] !== undefined ? '500g' : weights[0];
+  if (primaryWeight) {
+    product.stock = Number(product.variantStock[primaryWeight] ?? 0);
+    product._synced500Stock = product.stock;
+  }
+};
+
+const enrichVariantStockView = (variant, threshold, includeStockNumbers = false) => {
+  const qty = Number(variant.stock_quantity ?? 0);
+  const stockStatus = computeStockStatus(qty, threshold);
+  const baseVariant = {
+    id: variant.id,
+    product_id: variant.product_id,
+    variant_name: variant.variant_name,
+    price: Number(variant.price),
+    ...(variant.sku !== undefined ? { sku: variant.sku } : {}),
+    is_active: variant.is_active !== undefined ? Boolean(Number(variant.is_active)) : true,
+    stockStatus,
+    stockLabel: formatStockLabel(stockStatus),
+    inStock: stockStatus !== 'OUT_OF_STOCK'
+  };
+  if (includeStockNumbers) {
+    baseVariant.stock_quantity = qty;
+  }
+  return baseVariant;
+};
+
+const summarizeProductStockStatus = (variants = [], productIsActive = true) => {
+  if (!productIsActive) return 'OUT_OF_STOCK';
+  const activeVariants = variants.filter(v => v.is_active !== false);
+  if (activeVariants.length === 0) return 'OUT_OF_STOCK';
+  const availableVariants = activeVariants.filter(v => v.stockStatus !== 'OUT_OF_STOCK');
+  if (availableVariants.length === 0) return 'OUT_OF_STOCK';
+  const defaultVariant =
+    availableVariants.find(v => String(v.variant_name).toLowerCase() === '500g') ||
+    availableVariants[0];
+  return defaultVariant.stockStatus;
+};
+
+const mapDbProductWithVariants = (dbRow, base, variants = [], threshold = 5, includeStockNumbers = false) => {
   const weightPrices = { ...(base?.weightPrices || {}) };
   for (const v of variants) {
     weightPrices[v.variant_name] = Number(v.price);
   }
+  const enrichedVariants = variants.map(v => enrichVariantStockView(v, threshold, includeStockNumbers));
   const default500 = variants.find(v => String(v.variant_name).toLowerCase() === '500g') || variants[0];
-  return {
+  const isActive = dbRow.is_active !== undefined ? Boolean(Number(dbRow.is_active)) : (base?.is_active !== false);
+  const productStockStatus = enrichedVariants.length > 0
+    ? summarizeProductStockStatus(enrichedVariants, isActive)
+    : computeStockStatus(Number(dbRow.stock ?? base?.stock ?? 0), threshold);
+
+  const mapped = {
     ...(base || {}),
     id: dbRow.id,
     name: dbRow.name || base?.name,
@@ -657,22 +818,35 @@ const mapDbProductWithVariants = (dbRow, base, variants = []) => {
     rating: dbRow.rating !== undefined && dbRow.rating !== null ? Number(dbRow.rating) : (base?.rating ?? 5.0),
     reviewsCount: dbRow.reviews_count !== undefined && dbRow.reviews_count !== null ? Number(dbRow.reviews_count) : (base?.reviewsCount ?? 0),
     image: dbRow.image_url || base?.image || '/images/mango_pickle.png',
-    weights: variants.length > 0 ? variants.map(v => v.variant_name) : (base?.weights || ['250g', '500g', '1kg']),
+    weights: enrichedVariants.length > 0 ? enrichedVariants.map(v => v.variant_name) : (base?.weights || ['250g', '500g', '1kg']),
     weightPrices,
     isVeg: dbRow.is_veg !== undefined ? Boolean(Number(dbRow.is_veg)) : (base?.isVeg ?? true),
     isBestSeller: dbRow.is_bestseller !== undefined ? Boolean(Number(dbRow.is_bestseller)) : (base?.isBestSeller ?? false),
-    is_active: dbRow.is_active !== undefined ? Boolean(Number(dbRow.is_active)) : (base?.is_active !== false),
-    stock: default500 ? Number(default500.stock_quantity) : Number(base?.stock ?? 0),
+    is_active: isActive,
+    stockStatus: productStockStatus,
+    stockLabel: formatStockLabel(productStockStatus),
+    inStock: productStockStatus !== 'OUT_OF_STOCK',
     shortDescription: dbRow.short_description ?? base?.shortDescription ?? '',
     description: dbRow.description ?? base?.description ?? '',
     ingredients: dbRow.ingredients ?? base?.ingredients ?? '',
     storageInstructions: dbRow.storage_info ?? base?.storageInstructions ?? '',
     shippingInfo: dbRow.shipping_info ?? base?.shippingInfo ?? '',
-    variants
+    variants: enrichedVariants
   };
+
+  if (includeStockNumbers) {
+    mapped.stock = default500 ? Number(default500.stock_quantity) : Number(base?.stock ?? 0);
+  } else {
+    delete mapped.stock;
+    delete mapped.variantStock;
+    delete mapped._synced500Stock;
+  }
+  return mapped;
 };
 
-export const getAllProductsFromDb = async ({ includeInactive = false } = {}) => {
+export const getAllProductsFromDb = async ({ includeInactive = false, includeStockNumbers = false } = {}) => {
+  const threshold = await getLowStockThresholdFromDb();
+
   if (await ensureDb()) {
     try {
       const productQuery = includeInactive
@@ -710,12 +884,22 @@ export const getAllProductsFromDb = async ({ includeInactive = false } = {}) => 
         const dbRow = dbProductMap.get(base.id);
         if (!dbRow) continue;
         seenIds.add(base.id);
-        merged.push(mapDbProductWithVariants(dbRow, base, variantsByProduct.get(base.id) || []));
+        merged.push(
+          mapDbProductWithVariants(dbRow, base, variantsByProduct.get(base.id) || [], threshold, includeStockNumbers)
+        );
       }
 
       for (const dbRow of dbProducts) {
         if (seenIds.has(dbRow.id)) continue;
-        merged.push(mapDbProductWithVariants(dbRow, baseMap.get(dbRow.id), variantsByProduct.get(dbRow.id) || []));
+        merged.push(
+          mapDbProductWithVariants(
+            dbRow,
+            baseMap.get(dbRow.id),
+            variantsByProduct.get(dbRow.id) || [],
+            threshold,
+            includeStockNumbers
+          )
+        );
       }
 
       if (merged.length > 0 || includeInactive) {
@@ -728,15 +912,30 @@ export const getAllProductsFromDb = async ({ includeInactive = false } = {}) => 
 
   return PRODUCTS_DB
     .filter(p => includeInactive || p.is_active !== false)
-    .map(p => ({
-      ...p,
-      is_active: p.is_active !== false,
-      variants: getInMemoryVariantsForProduct(p)
-    }));
+    .map(p => {
+      const isActive = p.is_active !== false;
+      const rawVariants = getInMemoryVariantsForProduct(p, { includeInactive });
+      const enrichedVariants = rawVariants.map(v => enrichVariantStockView(v, threshold, includeStockNumbers));
+      const productStockStatus = summarizeProductStockStatus(enrichedVariants, isActive);
+      const item = {
+        ...p,
+        is_active: isActive,
+        stockStatus: productStockStatus,
+        stockLabel: formatStockLabel(productStockStatus),
+        inStock: productStockStatus !== 'OUT_OF_STOCK',
+        variants: enrichedVariants
+      };
+      if (!includeStockNumbers) {
+        delete item.stock;
+        delete item.variantStock;
+        delete item._synced500Stock;
+      }
+      return item;
+    });
 };
 
-export const getProductByIdFromDb = async (id) => {
-  const products = await getAllProductsFromDb();
+export const getProductByIdFromDb = async (id, options = {}) => {
+  const products = await getAllProductsFromDb(options);
   return products.find(p => p.id === id) || null;
 };
 
@@ -755,21 +954,24 @@ export class CartValidationError extends Error {
 
 let nextInMemoryCartItemId = 1;
 
-export const getInMemoryVariantsForProduct = (product) => {
+export const getInMemoryVariantsForProduct = (product, { includeInactive = true } = {}) => {
   if (!product) return [];
   const productIndex = Math.max(0, PRODUCTS_DB.findIndex(p => p.id === product.id));
   const weights = Array.isArray(product.weights) && product.weights.length > 0
     ? product.weights
     : ['250g', '500g', '1kg'];
+  const stockMap = syncInMemoryProductVariantStock(product);
 
-  return weights.map((weight, weightIndex) => ({
+  const mapped = weights.map((weight, weightIndex) => ({
     id: (productIndex + 1) * 100 + (weightIndex + 1),
     product_id: product.id,
     variant_name: weight,
     price: Number(product.weightPrices?.[weight] ?? product.price ?? 0),
-    stock_quantity: Number(product.variantStock?.[weight] ?? product.stock ?? 0),
+    stock_quantity: Number(stockMap[weight] ?? product.stock ?? 0),
     is_active: product.disabledVariants?.includes(weight) ? false : (product.is_active !== false)
   }));
+
+  return includeInactive ? mapped : mapped.filter(v => v.is_active !== false);
 };
 
 const parseStrictQuantity = (rawQuantity) => {
@@ -944,9 +1146,11 @@ export const resolveProductAndVariant = async ({ productId, variantId = null, se
   };
 };
 
-const formatCartItemRecord = (record) => {
+const formatCartItemRecord = (record, threshold = 5) => {
   const unitPrice = Number(record.unit_price ?? record.unitPrice ?? 0);
   const quantity = Number(record.quantity || 1);
+  const stockQty = Number(record.stock_quantity ?? record.stock ?? 0);
+  const stockStatus = computeStockStatus(stockQty, threshold);
   return {
     itemId: Number(record.item_id ?? record.itemId ?? record.id),
     id: record.product_id || record.id,
@@ -957,7 +1161,9 @@ const formatCartItemRecord = (record) => {
     unitPrice,
     lineTotal: Number((unitPrice * quantity).toFixed(2)),
     quantity,
-    stock: Number(record.stock_quantity ?? record.stock ?? 0),
+    stockStatus,
+    stockLabel: formatStockLabel(stockStatus),
+    inStock: stockStatus !== 'OUT_OF_STOCK',
     image: record.image_url || record.image || '/images/mango_pickle.png',
     category: record.category || 'veg-pickles'
   };
@@ -995,7 +1201,7 @@ const getOrCreateInMemoryCart = (numericUserId) => {
   return cart;
 };
 
-const formatInMemoryCartItems = (rawItems) => {
+const formatInMemoryCartItems = (rawItems, threshold = 5) => {
   const formatted = [];
   for (const raw of rawItems) {
     const product = PRODUCTS_DB.find(p => p.id === (raw.product_id || raw.id));
@@ -1017,7 +1223,7 @@ const formatInMemoryCartItems = (rawItems) => {
       stock_quantity: variant.stock_quantity,
       image_url: product.image,
       category: product.category
-    }));
+    }, threshold));
   }
   return formatted;
 };
@@ -1027,6 +1233,8 @@ export const getUserActiveCartFromDb = async (userId) => {
   if (!Number.isInteger(numericUserId) || numericUserId <= 0) {
     throw new CartValidationError('Authenticated user is invalid.', 401, 'UNAUTHORIZED');
   }
+
+  const threshold = await getLowStockThresholdFromDb();
 
   if (await ensureDb()) {
     try {
@@ -1045,14 +1253,14 @@ export const getUserActiveCartFromDb = async (userId) => {
          ORDER BY ci.created_at ASC, ci.id ASC`,
         [cart.id]
       );
-      return items.map(formatCartItemRecord);
+      return items.map(row => formatCartItemRecord(row, threshold));
     } catch (err) {
       console.warn('MySQL getActiveCart error:', err.message);
     }
   }
 
   const cart = getOrCreateInMemoryCart(numericUserId);
-  return formatInMemoryCartItems(cart.items || []);
+  return formatInMemoryCartItems(cart.items || [], threshold);
 };
 
 export const addCartItemInDb = async (userId, { productId, variantId = null, selectedWeight = null, quantity = 1 }) => {
@@ -1064,8 +1272,7 @@ export const addCartItemInDb = async (userId, { productId, variantId = null, sel
     throw new CartValidationError(
       `${resolved.product.name} (${resolved.selectedWeight}) is currently out of stock.`,
       400,
-      'INSUFFICIENT_STOCK',
-      { availableStock: 0 }
+      'INSUFFICIENT_STOCK'
     );
   }
 
@@ -1082,10 +1289,9 @@ export const addCartItemInDb = async (userId, { productId, variantId = null, sel
 
       if (newQuantity > resolved.stockQuantity) {
         throw new CartValidationError(
-          `Only ${resolved.stockQuantity} units available in stock for ${resolved.product.name} (${resolved.selectedWeight}).`,
+          `Insufficient stock for ${resolved.product.name} (${resolved.selectedWeight}). Please reduce quantity.`,
           400,
-          'INSUFFICIENT_STOCK',
-          { availableStock: resolved.stockQuantity }
+          'INSUFFICIENT_STOCK'
         );
       }
 
@@ -1117,10 +1323,9 @@ export const addCartItemInDb = async (userId, { productId, variantId = null, sel
 
   if (newQuantity > resolved.stockQuantity) {
     throw new CartValidationError(
-      `Only ${resolved.stockQuantity} units available in stock for ${resolved.product.name} (${resolved.selectedWeight}).`,
+      `Insufficient stock for ${resolved.product.name} (${resolved.selectedWeight}). Please reduce quantity.`,
       400,
-      'INSUFFICIENT_STOCK',
-      { availableStock: resolved.stockQuantity }
+      'INSUFFICIENT_STOCK'
     );
   }
 
@@ -1171,10 +1376,9 @@ export const updateCartItemQuantityInDb = async (userId, itemId, quantity) => {
 
       if (qty > resolved.stockQuantity) {
         throw new CartValidationError(
-          `Only ${resolved.stockQuantity} units available in stock for ${resolved.product.name} (${resolved.selectedWeight}).`,
+          `Insufficient stock for ${resolved.product.name} (${resolved.selectedWeight}). Please reduce quantity.`,
           400,
-          'INSUFFICIENT_STOCK',
-          { availableStock: resolved.stockQuantity }
+          'INSUFFICIENT_STOCK'
         );
       }
 
@@ -1204,10 +1408,9 @@ export const updateCartItemQuantityInDb = async (userId, itemId, quantity) => {
 
   if (qty > resolved.stockQuantity) {
     throw new CartValidationError(
-      `Only ${resolved.stockQuantity} units available in stock for ${resolved.product.name} (${resolved.selectedWeight}).`,
+      `Insufficient stock for ${resolved.product.name} (${resolved.selectedWeight}). Please reduce quantity.`,
       400,
-      'INSUFFICIENT_STOCK',
-      { availableStock: resolved.stockQuantity }
+      'INSUFFICIENT_STOCK'
     );
   }
 
@@ -1271,10 +1474,9 @@ export const saveUserCartToDb = async (userId, items = []) => {
     const combinedQty = (validatedMap.get(key)?.quantity || 0) + qty;
     if (combinedQty > resolved.stockQuantity) {
       throw new CartValidationError(
-        `Only ${resolved.stockQuantity} units available in stock for ${resolved.product.name} (${resolved.selectedWeight}).`,
+        `Insufficient stock for ${resolved.product.name} (${resolved.selectedWeight}). Please reduce quantity.`,
         400,
-        'INSUFFICIENT_STOCK',
-        { availableStock: resolved.stockQuantity }
+        'INSUFFICIENT_STOCK'
       );
     }
     validatedMap.set(key, {
@@ -1424,10 +1626,9 @@ export const validateOrderItemsStockAndPrice = async (items = []) => {
     const totalQtyForVariant = (combinedQtyByKey.get(key) || 0) + qty;
     if (totalQtyForVariant > resolved.stockQuantity) {
       throw new CartValidationError(
-        `Insufficient stock for ${resolved.product.name} (${resolved.selectedWeight}). Available: ${resolved.stockQuantity}.`,
+        `Insufficient stock for ${resolved.product.name} (${resolved.selectedWeight}). Please reduce quantity.`,
         400,
-        'INSUFFICIENT_STOCK',
-        { availableStock: resolved.stockQuantity }
+        'INSUFFICIENT_STOCK'
       );
     }
     combinedQtyByKey.set(key, totalQtyForVariant);
@@ -1543,18 +1744,29 @@ export const getUserWishlistFromDb = async (userId) => {
     }
   }
 
+  const threshold = await getLowStockThresholdFromDb();
   const results = [];
   for (const w of WISHLIST_DB) {
     if (Number(w.user_id) !== numericUserId) continue;
     const product = PRODUCTS_DB.find(p => p.id === w.product_id);
     if (!product || product.is_active === false || product.isActive === false) continue;
-    results.push({
+    const rawVariants = getInMemoryVariantsForProduct(product, { includeInactive: false });
+    const enrichedVariants = rawVariants.map(v => enrichVariantStockView(v, threshold, false));
+    const stockStatus = summarizeProductStockStatus(enrichedVariants, true);
+    const sanitized = {
       ...product,
-      variants: getInMemoryVariantsForProduct(product),
+      variants: enrichedVariants,
+      stockStatus,
+      stockLabel: formatStockLabel(stockStatus),
+      inStock: stockStatus !== 'OUT_OF_STOCK',
       wishlistId: w.id,
       productId: product.id,
       addedAt: w.created_at
-    });
+    };
+    delete sanitized.stock;
+    delete sanitized.variantStock;
+    delete sanitized._synced500Stock;
+    results.push(sanitized);
   }
   return results;
 };
@@ -1995,10 +2207,9 @@ export const createOrderFromUserCartInDb = async (userId, {
         const availableStock = Number(variant.stock_quantity ?? 0);
         if (availableStock < qty) {
           throw new OrderValidationError(
-            `Insufficient stock for ${product.name} (${variant.variant_name}). Available: ${availableStock}.`,
+            `Insufficient stock for ${product.name} (${variant.variant_name}). Please update your cart quantity.`,
             400,
-            'INSUFFICIENT_STOCK',
-            { availableStock }
+            'INSUFFICIENT_STOCK'
           );
         }
 
@@ -2150,6 +2361,7 @@ export const createOrderFromUserCartInDb = async (userId, {
   const stockBackup = PRODUCTS_DB.map(p => ({
     id: p.id,
     stock: p.stock,
+    _synced500Stock: p._synced500Stock,
     variantStock: p.variantStock ? { ...p.variantStock } : null
   }));
   const ordersLenBackup = ORDERS_DB.length;
@@ -2172,20 +2384,15 @@ export const createOrderFromUserCartInDb = async (userId, {
 
       if (resolved.stockQuantity < qty) {
         throw new OrderValidationError(
-          `Insufficient stock for ${resolved.product.name} (${resolved.selectedWeight}). Available: ${resolved.stockQuantity}.`,
+          `Insufficient stock for ${resolved.product.name} (${resolved.selectedWeight}). Please update your cart quantity.`,
           400,
-          'INSUFFICIENT_STOCK',
-          { availableStock: resolved.stockQuantity }
+          'INSUFFICIENT_STOCK'
         );
       }
 
-      // Deduct stock in-memory per variant or product
+      // Deduct stock in-memory independently per variant
       const productObj = PRODUCTS_DB.find(p => p.id === resolved.product.id);
-      if (productObj.variantStock && productObj.variantStock[resolved.selectedWeight] !== undefined) {
-        productObj.variantStock[resolved.selectedWeight] -= qty;
-      } else {
-        productObj.stock = Number(productObj.stock ?? 0) - qty;
-      }
+      adjustInMemoryProductVariantStock(productObj, resolved.selectedWeight, -qty);
 
       const lineTotal = Number((resolved.unitPrice * qty).toFixed(2));
       subtotal = Number((subtotal + lineTotal).toFixed(2));
@@ -2252,7 +2459,9 @@ export const createOrderFromUserCartInDb = async (userId, {
       const p = PRODUCTS_DB.find(prod => prod.id === snap.id);
       if (p) {
         p.stock = snap.stock;
+        p._synced500Stock = snap._synced500Stock;
         if (snap.variantStock) p.variantStock = snap.variantStock;
+        else delete p.variantStock;
       }
     }
     ORDERS_DB.length = ordersLenBackup;
@@ -2428,11 +2637,7 @@ export const cancelUserOrderInDb = async (userId, orderId, role = 'CUSTOMER') =>
   for (const item of order.items || []) {
     const p = PRODUCTS_DB.find(prod => prod.id === (item.product_id || item.productId));
     if (p) {
-      if (p.variantStock && p.variantStock[item.weight] !== undefined) {
-        p.variantStock[item.weight] += Number(item.quantity);
-      } else {
-        p.stock = Number(p.stock ?? 0) + Number(item.quantity);
-      }
+      adjustInMemoryProductVariantStock(p, item.weight || item.variant_name || '500g', Number(item.quantity));
     }
   }
 
@@ -2521,11 +2726,7 @@ export const adminUpdateOrderStatusInDb = async (orderId, { orderStatus = null, 
     for (const item of order.items || []) {
       const p = PRODUCTS_DB.find(prod => prod.id === (item.product_id || item.productId));
       if (p) {
-        if (p.variantStock && p.variantStock[item.weight] !== undefined) {
-          p.variantStock[item.weight] += Number(item.quantity);
-        } else {
-          p.stock = Number(p.stock ?? 0) + Number(item.quantity);
-        }
+        adjustInMemoryProductVariantStock(p, item.weight || item.variant_name || '500g', Number(item.quantity));
       }
     }
     if (!paymentStatus && order.payment_status === 'SUCCESS') {
@@ -3027,10 +3228,11 @@ const slugifyProductId = (name) => {
 };
 
 export const getAdminDashboardStatsFromDb = async () => {
-  const [products, orders, users] = await Promise.all([
-    getAllProductsFromDb({ includeInactive: true }),
+  const [products, orders, users, threshold] = await Promise.all([
+    getAllProductsFromDb({ includeInactive: true, includeStockNumbers: true }),
     getAllOrdersFromDb(),
-    getAllUsersFromDb()
+    getAllUsersFromDb(),
+    getLowStockThresholdFromDb()
   ]);
 
   const customers = users.filter(u => (u.role || 'CUSTOMER') === 'CUSTOMER');
@@ -3065,21 +3267,46 @@ export const getAdminDashboardStatsFromDb = async () => {
     }
   }
 
+  let totalStock = 0;
+  let inStockCount = 0;
+  let lowStockCount = 0;
+  let outOfStockCount = 0;
   const lowStockProducts = [];
+  const outOfStockProducts = [];
+
   for (const prod of products) {
     for (const v of prod.variants || []) {
-      if (Number(v.stock_quantity ?? 0) <= 20) {
-        lowStockProducts.push({
-          productId: prod.id,
-          productName: prod.name,
-          variantId: v.id,
-          variantName: v.variant_name,
-          stock_quantity: Number(v.stock_quantity ?? 0),
-          is_active: Boolean(prod.is_active) && Boolean(v.is_active)
-        });
+      const qty = Math.max(0, Number(v.stock_quantity ?? 0));
+      const status = computeStockStatus(qty, threshold);
+      totalStock += qty;
+
+      const entry = {
+        productId: prod.id,
+        productName: prod.name,
+        variantId: v.id,
+        variantName: v.variant_name,
+        stock_quantity: qty,
+        stockStatus: status,
+        stockLabel: formatStockLabel(status),
+        is_active: Boolean(prod.is_active) && Boolean(v.is_active),
+        variant_active: Boolean(v.is_active),
+        product_active: Boolean(prod.is_active)
+      };
+
+      if (status === 'OUT_OF_STOCK') {
+        outOfStockCount += 1;
+        outOfStockProducts.push(entry);
+        lowStockProducts.push(entry);
+      } else if (status === 'LOW_STOCK') {
+        lowStockCount += 1;
+        lowStockProducts.push(entry);
+      } else {
+        inStockCount += 1;
       }
     }
   }
+
+  lowStockProducts.sort((a, b) => a.stock_quantity - b.stock_quantity);
 
   return {
     productsCount: products.length,
@@ -3089,7 +3316,7 @@ export const getAdminDashboardStatsFromDb = async () => {
     pendingOrders: statusCounts.PENDING_APPROVAL,
     acceptedOrders: statusCounts.ACCEPTED,
     preparingOrders: statusCounts.PREPARING,
-    outForDeliveryOrders: statusCounts.OUT_FOR_DELIVERY,
+    outForDeliveryOrders: statusCounts.OUT_OF_DELIVERY,
     deliveredOrders: statusCounts.DELIVERED,
     cancelledOrders: statusCounts.CANCELLED,
     usersCount: users.length,
@@ -3098,14 +3325,19 @@ export const getAdminDashboardStatsFromDb = async () => {
     paidRevenue: Number(paidRevenue.toFixed(2)),
     pendingPaymentsCount,
     pendingPaymentsAmount: Number(pendingPaymentsAmount.toFixed(2)),
-    lowStockCount: lowStockProducts.length,
+    totalStock,
+    lowStockThreshold: threshold,
+    inStockCount,
+    lowStockCount,
+    outOfStockCount,
     lowStockProducts,
+    outOfStockProducts,
     recentOrders: orders.slice(0, 6)
   };
 };
 
 export const getAdminProductsFromDb = async () => {
-  return await getAllProductsFromDb({ includeInactive: true });
+  return await getAllProductsFromDb({ includeInactive: true, includeStockNumbers: true });
 };
 
 export const adminCreateProductInDb = async (payload = {}) => {
@@ -3494,16 +3726,11 @@ export const adminUpdateVariantInDb = async (productId, variantId, payload = {})
     if (!Number.isInteger(sNum) || sNum < 0) {
       throw new AdminValidationError('Stock quantity must be a non-negative integer.', 400, 'INVALID_VARIANT_STOCK');
     }
-    product.variantStock = { ...(product.variantStock || {}) };
-    // Initialize missing weights from product.stock before updating target weight
-    for (const w of product.weights || ['250g', '500g', '1kg']) {
-      if (product.variantStock[w] === undefined) {
-        product.variantStock[w] = Number(product.stock ?? 50);
-      }
-    }
+    product.variantStock = { ...syncInMemoryProductVariantStock(product) };
     product.variantStock[wName] = sNum;
     if (String(wName).toLowerCase() === '500g') {
       product.stock = sNum;
+      product._synced500Stock = sNum;
     }
   }
   if (payload.is_active !== undefined) {
@@ -3714,4 +3941,226 @@ export const adminUpdateDeliveryZoneInDb = async (zoneId, payload = {}) => {
   if (payload.bulk_free_delivery_threshold !== undefined) zone.bulk_free_delivery_threshold = Number(payload.bulk_free_delivery_threshold);
   if (payload.is_active !== undefined) zone.is_active = Boolean(payload.is_active);
   return { ...zone };
+};
+
+// =======================================================
+// 8. Admin Inventory Management Repository
+// =======================================================
+export const getAdminInventoryOverviewFromDb = async () => {
+  const [products, threshold] = await Promise.all([
+    getAdminProductsFromDb(),
+    getLowStockThresholdFromDb()
+  ]);
+
+  let totalStock = 0;
+  let inStockCount = 0;
+  let lowStockCount = 0;
+  let outOfStockCount = 0;
+  const items = [];
+
+  for (const prod of products) {
+    for (const v of prod.variants || []) {
+      const qty = Math.max(0, Number(v.stock_quantity ?? 0));
+      const status = computeStockStatus(qty, threshold);
+      totalStock += qty;
+      if (status === 'OUT_OF_STOCK') outOfStockCount += 1;
+      else if (status === 'LOW_STOCK') lowStockCount += 1;
+      else inStockCount += 1;
+
+      items.push({
+        productId: prod.id,
+        productName: prod.name,
+        category: prod.category,
+        image: prod.image,
+        product_active: Boolean(prod.is_active !== false),
+        variantId: v.id,
+        variantName: v.variant_name,
+        price: Number(v.price),
+        stock_quantity: qty,
+        stockStatus: status,
+        stockLabel: formatStockLabel(status),
+        is_active: Boolean(v.is_active),
+        sku: v.sku || null
+      });
+    }
+  }
+
+  return {
+    low_stock_threshold: threshold,
+    summary: {
+      totalStock,
+      totalVariants: items.length,
+      inStockCount,
+      lowStockCount,
+      outOfStockCount
+    },
+    items
+  };
+};
+
+export const adminAdjustVariantStockInDb = async (variantId, payload = {}) => {
+  const numericVariantId = Number(variantId);
+  if (!Number.isInteger(numericVariantId) || numericVariantId <= 0) {
+    throw new AdminValidationError('Invalid variant ID.', 400, 'INVALID_VARIANT_ID');
+  }
+
+  const mode = String(payload.mode || 'SET').toUpperCase();
+  if (!['SET', 'INCREASE', 'DECREASE'].includes(mode)) {
+    throw new AdminValidationError('Stock adjustment mode must be SET, INCREASE, or DECREASE.', 400, 'INVALID_STOCK_MODE');
+  }
+
+  const hasQtyChange = payload.quantity !== undefined || payload.delta !== undefined;
+  const rawValue = payload.quantity !== undefined ? Number(payload.quantity) : Number(payload.delta);
+  if (hasQtyChange) {
+    if (!Number.isInteger(rawValue) || rawValue < 0 || (mode !== 'SET' && rawValue <= 0)) {
+      throw new AdminValidationError(
+        mode === 'SET'
+          ? 'Stock quantity must be a non-negative integer.'
+          : 'Stock adjustment amount must be a positive integer.',
+        400,
+        'INVALID_VARIANT_STOCK'
+      );
+    }
+  } else if (payload.is_active === undefined) {
+    throw new AdminValidationError('Either quantity/delta or is_active must be provided.', 400, 'INVALID_INVENTORY_PAYLOAD');
+  }
+
+  if (await ensureDb()) {
+    const conn = await dbPool.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [rows] = await conn.execute(
+        `SELECT * FROM product_variants WHERE id = ? FOR UPDATE`,
+        [numericVariantId]
+      );
+      const current = rows[0];
+      if (!current) {
+        throw new AdminValidationError('Product variant not found.', 404, 'VARIANT_NOT_FOUND');
+      }
+
+      let nextStock = Number(current.stock_quantity ?? 0);
+      if (hasQtyChange) {
+        if (mode === 'SET') nextStock = rawValue;
+        else if (mode === 'INCREASE') nextStock += rawValue;
+        else if (mode === 'DECREASE') nextStock -= rawValue;
+      }
+
+      if (nextStock < 0) {
+        throw new AdminValidationError('Cannot decrease stock below 0.', 400, 'INSUFFICIENT_STOCK');
+      }
+
+      const nextActive = payload.is_active !== undefined ? (payload.is_active ? 1 : 0) : current.is_active;
+      await conn.execute(
+        `UPDATE product_variants SET stock_quantity = ?, is_active = ? WHERE id = ?`,
+        [nextStock, nextActive, numericVariantId]
+      );
+      await conn.commit();
+
+      const overview = await getAdminInventoryOverviewFromDb();
+      return {
+        updatedItem: overview.items.find(i => i.variantId === numericVariantId) || null,
+        overview
+      };
+    } catch (err) {
+      await conn.rollback().catch(() => {});
+      if (err instanceof AdminValidationError) throw err;
+      throw new AdminValidationError(`Failed to adjust stock: ${err.message}`, 400, 'INVENTORY_UPDATE_FAILED');
+    } finally {
+      conn.release();
+    }
+  }
+
+  // In-memory fallback
+  let matchedProduct = null;
+  let matchedVariant = null;
+  for (const prod of PRODUCTS_DB) {
+    const variants = getInMemoryVariantsForProduct(prod, { includeInactive: true });
+    const found = variants.find(v => Number(v.id) === numericVariantId);
+    if (found) {
+      matchedProduct = prod;
+      matchedVariant = found;
+      break;
+    }
+  }
+
+  if (!matchedProduct || !matchedVariant) {
+    throw new AdminValidationError('Product variant not found.', 404, 'VARIANT_NOT_FOUND');
+  }
+
+  let nextStock = Number(matchedVariant.stock_quantity ?? 0);
+  if (hasQtyChange) {
+    if (mode === 'SET') nextStock = rawValue;
+    else if (mode === 'INCREASE') nextStock += rawValue;
+    else if (mode === 'DECREASE') nextStock -= rawValue;
+  }
+
+  if (nextStock < 0) {
+    throw new AdminValidationError('Cannot decrease stock below 0.', 400, 'INSUFFICIENT_STOCK');
+  }
+
+  matchedProduct.variantStock = { ...syncInMemoryProductVariantStock(matchedProduct) };
+  matchedProduct.variantStock[matchedVariant.variant_name] = nextStock;
+  if (String(matchedVariant.variant_name).toLowerCase() === '500g') {
+    matchedProduct.stock = nextStock;
+    matchedProduct._synced500Stock = nextStock;
+  }
+
+  if (payload.is_active !== undefined) {
+    matchedProduct.disabledVariants = (matchedProduct.disabledVariants || []).filter(
+      w => w !== matchedVariant.variant_name
+    );
+    if (!payload.is_active) {
+      matchedProduct.disabledVariants.push(matchedVariant.variant_name);
+    }
+  }
+
+  const overview = await getAdminInventoryOverviewFromDb();
+  return {
+    updatedItem: overview.items.find(i => i.variantId === numericVariantId) || null,
+    overview
+  };
+};
+
+export const adminDeactivateOutOfStockVariantsInDb = async (productId = null) => {
+  const normalizedProductId = productId ? String(productId).trim() : null;
+  let deactivatedCount = 0;
+
+  if (await ensureDb()) {
+    try {
+      const [res] = normalizedProductId
+        ? await dbPool.execute(
+            `UPDATE product_variants SET is_active = FALSE WHERE stock_quantity <= 0 AND is_active = TRUE AND product_id = ?`,
+            [normalizedProductId]
+          )
+        : await dbPool.execute(
+            `UPDATE product_variants SET is_active = FALSE WHERE stock_quantity <= 0 AND is_active = TRUE`
+          );
+      deactivatedCount = Number(res.affectedRows || 0);
+      return {
+        deactivatedCount,
+        overview: await getAdminInventoryOverviewFromDb()
+      };
+    } catch (err) {
+      throw new AdminValidationError(`Failed to deactivate out-of-stock variants: ${err.message}`, 500, 'DEACTIVATE_FAILED');
+    }
+  }
+
+  for (const prod of PRODUCTS_DB) {
+    if (normalizedProductId && prod.id !== normalizedProductId) continue;
+    const variants = getInMemoryVariantsForProduct(prod, { includeInactive: true });
+    for (const v of variants) {
+      if (Number(v.stock_quantity ?? 0) <= 0 && v.is_active) {
+        prod.disabledVariants = prod.disabledVariants || [];
+        if (!prod.disabledVariants.includes(v.variant_name)) {
+          prod.disabledVariants.push(v.variant_name);
+          deactivatedCount += 1;
+        }
+      }
+    }
+  }
+
+  return {
+    deactivatedCount,
+    overview: await getAdminInventoryOverviewFromDb()
+  };
 };

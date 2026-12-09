@@ -37,11 +37,20 @@ const AdminProducts = () => {
   // Variant Manager Modal
   const [variantProduct, setVariantProduct] = useState(null);
   const [newVariant, setNewVariant] = useState({ variant_name: '', price: '', stock_quantity: 50, is_active: true });
+  const [lowStockThreshold, setLowStockThreshold] = useState(5);
+  const [stockFilter, setStockFilter] = useState('ALL');
+  const [inventoryNotice, setInventoryNotice] = useState(null);
 
   const loadProducts = async () => {
     setLoading(true);
     setError(null);
-    const res = await api.getAdminProducts(token);
+    const [res, invRes] = await Promise.all([
+      api.getAdminProducts(token),
+      api.getAdminInventory(token)
+    ]);
+    if (invRes && invRes.success && invRes.low_stock_threshold !== undefined) {
+      setLowStockThreshold(Number(invRes.low_stock_threshold));
+    }
     if (res && res.success && Array.isArray(res.data)) {
       setProducts(res.data);
       if (variantProduct) {
@@ -130,6 +139,28 @@ const AdminProducts = () => {
     }
   };
 
+  const handleAdjustVariantStock = async (productId, variantId, mode, delta) => {
+    setError(null);
+    const res = await api.adjustAdminVariantStock(variantId, { mode, delta }, token);
+    if (res && res.success) {
+      await loadProducts();
+    } else {
+      setError(res?.message || 'Failed to adjust variant stock.');
+    }
+  };
+
+  const handleDeactivateOutOfStock = async () => {
+    setError(null);
+    setInventoryNotice(null);
+    const res = await api.deactivateOutOfStockVariants(null, token);
+    if (res && res.success) {
+      setInventoryNotice(res.message);
+      await loadProducts();
+    } else {
+      setError(res?.message || 'Failed to deactivate out-of-stock variants.');
+    }
+  };
+
   const handleAddVariant = async (e) => {
     e.preventDefault();
     if (!variantProduct) return;
@@ -153,19 +184,33 @@ const AdminProducts = () => {
     }
   };
 
-  const filtered = products.filter(p =>
-    p.name.toLowerCase().includes(search.toLowerCase()) ||
-    p.category.toLowerCase().includes(search.toLowerCase())
-  );
+  const filtered = products.filter(p => {
+    const matchesSearch =
+      p.name.toLowerCase().includes(search.toLowerCase()) ||
+      p.category.toLowerCase().includes(search.toLowerCase());
+    if (!matchesSearch) return false;
+    if (stockFilter === 'LOW_STOCK') {
+      return (p.variants || []).some(v => Number(v.stock_quantity ?? 0) > 0 && Number(v.stock_quantity ?? 0) <= lowStockThreshold);
+    }
+    if (stockFilter === 'OUT_OF_STOCK') {
+      return (p.variants || []).some(v => Number(v.stock_quantity ?? 0) <= 0);
+    }
+    return true;
+  });
 
   return (
     <AdminLayout
-      title="Product & Variant Management"
-      subtitle="Add pickles, manage images, update variant pricing & stock, or activate/deactivate listings"
+      title="Product & Inventory Management"
+      subtitle={`Manage pickles, variant pricing, stock levels (Low stock alert ≤ ${lowStockThreshold}), and active status`}
       actions={
-        <button type="button" className="btn-primary-gradient" style={{ padding: '10px 18px' }} onClick={openAddModal}>
-          <Plus size={16} /> Add Product
-        </button>
+        <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+          <button type="button" className="admin-btn-sm admin-btn-danger" onClick={handleDeactivateOutOfStock}>
+            Deactivate Out-of-Stock Variants
+          </button>
+          <button type="button" className="btn-primary-gradient" style={{ padding: '10px 18px' }} onClick={openAddModal}>
+            <Plus size={16} /> Add Product
+          </button>
+        </div>
       }
     >
       {error && (
@@ -173,10 +218,15 @@ const AdminProducts = () => {
           <AlertCircle size={18} /> {error}
         </div>
       )}
+      {inventoryNotice && (
+        <div style={{ background: '#f0fdf4', color: '#166534', border: '1px solid #bbf7d0', padding: '12px 16px', borderRadius: '8px', marginBottom: '18px', fontWeight: 600 }}>
+          {inventoryNotice}
+        </div>
+      )}
 
       <div className="admin-panel">
-        <div className="admin-toolbar">
-          <div style={{ position: 'relative', flex: '1', maxWidth: '340px' }}>
+        <div className="admin-toolbar" style={{ flexWrap: 'wrap', gap: '10px' }}>
+          <div style={{ position: 'relative', flex: '1', minWidth: '220px', maxWidth: '340px' }}>
             <Search size={16} color="#888" style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' }} />
             <input
               type="text"
@@ -186,6 +236,18 @@ const AdminProducts = () => {
               className="form-input"
               style={{ paddingLeft: '36px' }}
             />
+          </div>
+          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+            {['ALL', 'LOW_STOCK', 'OUT_OF_STOCK'].map(f => (
+              <button
+                key={f}
+                type="button"
+                className={`admin-btn-sm ${stockFilter === f ? 'admin-btn-success' : ''}`}
+                onClick={() => setStockFilter(f)}
+              >
+                {f === 'ALL' ? 'All Items' : f === 'LOW_STOCK' ? `Low Stock (≤ ${lowStockThreshold})` : 'Out of Stock'}
+              </button>
+            ))}
           </div>
           <span style={{ fontSize: '0.88rem', color: '#776a5c', fontWeight: 600 }}>
             Showing {filtered.length} of {products.length} products
@@ -229,11 +291,16 @@ const AdminProducts = () => {
                       <td style={{ fontWeight: 700 }}>₹{prod.price}</td>
                       <td>
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', fontSize: '0.8rem' }}>
-                          {(prod.variants || []).map(v => (
-                            <span key={v.id || v.variant_name} style={{ color: v.stock_quantity <= 20 ? '#b91c1c' : '#55483c' }}>
-                              <strong>{v.variant_name}</strong>: ₹{v.price} ({v.stock_quantity} left){v.is_active ? '' : ' [Off]'}
-                            </span>
-                          ))}
+                          {(prod.variants || []).map(v => {
+                            const qty = Number(v.stock_quantity ?? 0);
+                            const color = qty === 0 ? '#991b1b' : qty <= lowStockThreshold ? '#b45309' : '#166534';
+                            const tag = qty === 0 ? 'Out of Stock' : qty <= lowStockThreshold ? 'Low Stock' : 'In Stock';
+                            return (
+                              <span key={v.id || v.variant_name} style={{ color }}>
+                                <strong>{v.variant_name}</strong>: ₹{v.price} — {qty} units ({tag}){v.is_active ? '' : ' [Off]'}
+                              </span>
+                            );
+                          })}
                         </div>
                       </td>
                       <td>
@@ -430,8 +497,10 @@ const AdminProducts = () => {
       {variantProduct && (
         <VariantManagerModal
           product={variantProduct}
+          lowStockThreshold={lowStockThreshold}
           onClose={() => setVariantProduct(null)}
           onUpdateVariant={handleUpdateVariant}
+          onAdjustStock={handleAdjustVariantStock}
           newVariant={newVariant}
           setNewVariant={setNewVariant}
           onAddVariant={handleAddVariant}
@@ -441,7 +510,16 @@ const AdminProducts = () => {
   );
 };
 
-const VariantManagerModal = ({ product, onClose, onUpdateVariant, newVariant, setNewVariant, onAddVariant }) => {
+const VariantManagerModal = ({
+  product,
+  lowStockThreshold,
+  onClose,
+  onUpdateVariant,
+  onAdjustStock,
+  newVariant,
+  setNewVariant,
+  onAddVariant
+}) => {
   const [drafts, setDrafts] = useState({});
 
   useEffect(() => {
@@ -474,7 +552,8 @@ const VariantManagerModal = ({ product, onClose, onUpdateVariant, newVariant, se
               <tr>
                 <th>Weight</th>
                 <th>Price (₹)</th>
-                <th>Stock</th>
+                <th>Stock & Quick Adjust</th>
+                <th>Status</th>
                 <th>Active</th>
                 <th>Action</th>
               </tr>
@@ -482,6 +561,9 @@ const VariantManagerModal = ({ product, onClose, onUpdateVariant, newVariant, se
             <tbody>
               {(product.variants || []).map(v => {
                 const d = drafts[v.id] || v;
+                const qty = Number(v.stock_quantity ?? 0);
+                const isOos = qty <= 0;
+                const isLow = qty > 0 && qty <= (lowStockThreshold ?? 5);
                 return (
                   <tr key={v.id}>
                     <td style={{ fontWeight: 700 }}>{v.variant_name}</td>
@@ -490,20 +572,58 @@ const VariantManagerModal = ({ product, onClose, onUpdateVariant, newVariant, se
                         type="number"
                         min="1"
                         className="form-input"
-                        style={{ width: '95px', padding: '6px 8px' }}
+                        style={{ width: '90px', padding: '6px 8px' }}
                         value={d.price}
                         onChange={(e) => setDrafts({ ...drafts, [v.id]: { ...d, price: e.target.value } })}
                       />
                     </td>
                     <td>
-                      <input
-                        type="number"
-                        min="0"
-                        className="form-input"
-                        style={{ width: '85px', padding: '6px 8px' }}
-                        value={d.stock_quantity}
-                        onChange={(e) => setDrafts({ ...drafts, [v.id]: { ...d, stock_quantity: e.target.value } })}
-                      />
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          className="admin-btn-sm"
+                          disabled={qty <= 0}
+                          onClick={() => onAdjustStock(product.id, v.id, 'DECREASE', 1)}
+                          title="Decrease stock by 1"
+                        >
+                          -1
+                        </button>
+                        <input
+                          type="number"
+                          min="0"
+                          className="form-input"
+                          style={{ width: '72px', padding: '6px 8px' }}
+                          value={d.stock_quantity}
+                          onChange={(e) => setDrafts({ ...drafts, [v.id]: { ...d, stock_quantity: e.target.value } })}
+                        />
+                        <button
+                          type="button"
+                          className="admin-btn-sm"
+                          onClick={() => onAdjustStock(product.id, v.id, 'INCREASE', 1)}
+                          title="Increase stock by 1"
+                        >
+                          +1
+                        </button>
+                        <button
+                          type="button"
+                          className="admin-btn-sm"
+                          onClick={() => onAdjustStock(product.id, v.id, 'INCREASE', 5)}
+                          title="Increase stock by 5"
+                        >
+                          +5
+                        </button>
+                      </div>
+                    </td>
+                    <td>
+                      <span
+                        className="admin-badge"
+                        style={{
+                          background: isOos ? '#fef2f2' : isLow ? '#fef3c7' : '#f0fdf4',
+                          color: isOos ? '#991b1b' : isLow ? '#92400e' : '#166534'
+                        }}
+                      >
+                        {isOos ? 'Out of Stock' : isLow ? 'Low Stock' : 'In Stock'}
+                      </span>
                     </td>
                     <td>
                       <input

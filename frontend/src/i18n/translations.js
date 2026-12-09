@@ -95,7 +95,10 @@ export const TRANSLATIONS = {
       packSize: 'Pack Size:',
       removeFromCart: 'Remove from cart',
       notAvailable: 'Not available',
-      notProvided: 'Not provided'
+      notProvided: 'Not provided',
+      inStock: 'In Stock',
+      lowStock: 'Low Stock',
+      outOfStock: 'Out of Stock'
     },
     shop: {
       pageTitle: 'Shop Homemade Pickles | ANU HOME FOODS',
@@ -502,7 +505,10 @@ export const TRANSLATIONS = {
       packSize: 'ప్యాక్ పరిమాణం:',
       removeFromCart: 'కార్ట్ నుండి తొలగించండి',
       notAvailable: 'అందుబాటులో లేదు',
-      notProvided: 'అందించబడలేదు'
+      notProvided: 'అందించబడలేదు',
+      inStock: 'అందుబాటులో ఉంది',
+      lowStock: 'తక్కువ నిల్వ ఉంది',
+      outOfStock: 'స్టాక్ అయిపోయింది'
     },
     shop: {
       pageTitle: 'ఊరగాయలు కొనండి | అను హోమ్ ఫుడ్స్',
