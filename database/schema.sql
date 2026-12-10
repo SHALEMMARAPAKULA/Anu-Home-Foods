@@ -119,7 +119,7 @@ CREATE TABLE IF NOT EXISTS delivery_zones (
     id INT AUTO_INCREMENT PRIMARY KEY,
     zone_name VARCHAR(100) NOT NULL,
     pincode VARCHAR(20) NOT NULL UNIQUE,
-    delivery_fee DECIMAL(10, 2) NOT NULL DEFAULT 50.00,
+    delivery_fee DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
     estimated_hours INT NOT NULL DEFAULT 48,
     bulk_free_delivery_threshold DECIMAL(10, 2) DEFAULT 500.00,
     is_active BOOLEAN DEFAULT TRUE,

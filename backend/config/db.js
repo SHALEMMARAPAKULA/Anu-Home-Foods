@@ -262,11 +262,11 @@ export const WISHLIST_DB = [];
 export const NOTIFICATIONS_DB = [];
 export const DELIVERY_ZONES_DB = [
   { id: 1, zone_name: 'Vijayawada Central', pincode: '520001', delivery_fee: 0.00, estimated_hours: 24, bulk_free_delivery_threshold: 500.00, is_active: true },
-  { id: 2, zone_name: 'Guntur Urban', pincode: '522002', delivery_fee: 40.00, estimated_hours: 24, bulk_free_delivery_threshold: 500.00, is_active: true },
-  { id: 3, zone_name: 'Narasaraopet Local', pincode: '522439', delivery_fee: 50.00, estimated_hours: 48, bulk_free_delivery_threshold: 500.00, is_active: true },
-  { id: 4, zone_name: 'Visakhapatnam Metro', pincode: '530001', delivery_fee: 50.00, estimated_hours: 48, bulk_free_delivery_threshold: 500.00, is_active: true },
-  { id: 5, zone_name: 'Hyderabad Metro', pincode: '500001', delivery_fee: 50.00, estimated_hours: 48, bulk_free_delivery_threshold: 500.00, is_active: true },
-  { id: 6, zone_name: 'Tirupati Temple Zone', pincode: '517501', delivery_fee: 60.00, estimated_hours: 72, bulk_free_delivery_threshold: 600.00, is_active: true }
+  { id: 2, zone_name: 'Guntur Urban', pincode: '522002', delivery_fee: 0.00, estimated_hours: 24, bulk_free_delivery_threshold: 500.00, is_active: true },
+  { id: 3, zone_name: 'Narasaraopet Local', pincode: '522439', delivery_fee: 0.00, estimated_hours: 48, bulk_free_delivery_threshold: 500.00, is_active: true },
+  { id: 4, zone_name: 'Visakhapatnam Metro', pincode: '530001', delivery_fee: 0.00, estimated_hours: 48, bulk_free_delivery_threshold: 500.00, is_active: true },
+  { id: 5, zone_name: 'Hyderabad Metro', pincode: '500001', delivery_fee: 0.00, estimated_hours: 48, bulk_free_delivery_threshold: 500.00, is_active: true },
+  { id: 6, zone_name: 'Tirupati Temple Zone', pincode: '517501', delivery_fee: 0.00, estimated_hours: 72, bulk_free_delivery_threshold: 600.00, is_active: true }
 ];
 
 const INVENTORY_SETTINGS_DB = {
@@ -305,6 +305,18 @@ const syncCatalogToDb = async (conn) => {
           [z.zone_name, z.pincode, z.delivery_fee, z.estimated_hours, z.bulk_free_delivery_threshold, z.is_active ? 1 : 0]
         );
       }
+    }
+
+    // One-time automatic migration: make all existing delivery zones free (₹0) while keeping future Admin edits intact
+    const [freeMig] = await conn.execute(
+      `SELECT setting_value FROM store_settings WHERE setting_key = 'free_delivery_all_zones_v1' LIMIT 1`
+    ).catch(() => [[]]);
+    if (Array.isArray(freeMig) && freeMig.length === 0) {
+      await conn.execute(`UPDATE delivery_zones SET delivery_fee = 0.00`).catch(() => {});
+      await conn.execute(
+        `INSERT INTO store_settings (setting_key, setting_value) VALUES ('free_delivery_all_zones_v1', '1')
+         ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`
+      ).catch(() => {});
     }
 
     // Fast check: skip 32 round-trip inserts on serverless cold starts when catalog is already synced
@@ -4020,7 +4032,7 @@ export const getAdminDeliveryZonesFromDb = async () => {
 export const adminCreateDeliveryZoneInDb = async (payload = {}) => {
   const zoneName = String(payload.zone_name || '').trim();
   const pincode = String(payload.pincode || '').trim();
-  const deliveryFee = Number(payload.delivery_fee ?? 50);
+  const deliveryFee = Number(payload.delivery_fee ?? 0);
   const estimatedHours = Number(payload.estimated_hours ?? 48);
   const threshold = Number(payload.bulk_free_delivery_threshold ?? 500);
   const isActive = payload.is_active !== undefined ? Boolean(payload.is_active) : true;

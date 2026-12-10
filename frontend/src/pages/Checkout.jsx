@@ -58,8 +58,8 @@ const Checkout = () => {
   // Compute preview shipping & total matching server formula (backend computes authoritative values)
   const afterDiscount = Math.max(0, subtotal - discountAmount);
   const threshold = Number(deliveryZone?.bulk_free_delivery_threshold ?? 500);
-  const baseZoneFee = Number(deliveryZone?.delivery_fee ?? 50);
-  const qualifiesBulkFree = subtotal === 0 || (deliveryZone ? subtotal >= threshold : subtotal >= 500);
+  const baseZoneFee = Number(deliveryZone?.delivery_fee ?? 0);
+  const qualifiesBulkFree = subtotal === 0 || (deliveryZone ? subtotal >= threshold : true);
   const computedShippingFee = coupon === 'FREESHIP' || qualifiesBulkFree ? 0 : baseZoneFee;
   const computedGrandTotal = Math.max(0, afterDiscount + computedShippingFee);
 
