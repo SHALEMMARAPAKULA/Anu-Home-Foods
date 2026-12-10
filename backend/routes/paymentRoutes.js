@@ -1,5 +1,5 @@
 // =======================================================
-// ANU HOME FOODS - Payment Routes (/api/payments)
+// ANU HOME FOODS - PayU Payment Routes (/api/payments)
 // =======================================================
 
 import express from 'express';
@@ -8,12 +8,16 @@ import {
   createPaymentOrder,
   verifyPayment,
   recordPaymentFailure,
+  handlePayuSuccessCallback,
+  handlePayuFailureCallback,
   handlePaymentWebhook
 } from '../controllers/paymentController.js';
 
 const router = express.Router();
 
-// Razorpay server-to-server webhook (verified cryptographically via X-Razorpay-Signature)
+// PayU browser POST callbacks (surl / furl) & server-to-server webhook
+router.post('/payu/success', handlePayuSuccessCallback);
+router.post('/payu/failure', handlePayuFailureCallback);
 router.post('/webhook', handlePaymentWebhook);
 
 // Authenticated customer payment lifecycle endpoints

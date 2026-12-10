@@ -6,7 +6,7 @@ import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import Loading from '../components/Loading';
 import api from '../services/api';
-import { launchRazorpayForOrder } from '../utils/razorpayCheckout';
+import { launchPayuForOrder } from '../utils/payuCheckout';
 import '../styles/checkout.css';
 
 const createCheckoutIdempotencyKey = () => {
@@ -112,30 +112,21 @@ const Checkout = () => {
   const startOnlinePayment = async (orderObj) => {
     setIsSubmitting(true);
     setOrderError(null);
-    const payRes = await launchRazorpayForOrder({
+    const payRes = await launchPayuForOrder({
       orderId: orderObj.order_id,
-      prefill: {
-        name: formData.fullName || orderObj.customer_name,
-        email: formData.email || orderObj.customer_email,
-        phone: formData.phone || orderObj.customer_phone
-      },
       token,
       onStatusChange: ({ stage }) => setPaymentStage(stage)
     });
+
+    if (payRes && payRes.redirecting) {
+      // Browser navigates to PayU Hosted Checkout
+      return;
+    }
+
     setPaymentStage('');
     setIsSubmitting(false);
-
-    if (payRes && payRes.success) {
-      setPendingOnlineOrder(null);
-      setOrderSuccess({
-        success: true,
-        orderId: orderObj.order_id,
-        data: payRes.order || orderObj
-      });
-    } else {
-      setPendingOnlineOrder(orderObj);
-      setOrderError(payRes?.message || t('checkout.paymentFailedNotice'));
-    }
+    setPendingOnlineOrder(orderObj);
+    setOrderError(payRes?.message || t('checkout.paymentFailedNotice'));
   };
 
   const handlePlaceOrder = async (e) => {
@@ -464,8 +455,8 @@ const Checkout = () => {
                   <span className="payment-card-title">{t('checkout.onlineTitle')}</span>
                   <p style={{ fontSize: '0.82rem', color: '#776a5c' }}>{t('checkout.onlineDesc')}</p>
                   {formData.paymentMethod === 'online' && (
-                    <p style={{ fontSize: '0.75rem', color: '#92400e', marginTop: '4px', fontWeight: 600 }}>
-                      Test mode active: In Razorpay popup use <strong>Netbanking</strong> or <strong>Cards</strong> (<code>4111 1111 1111 1111</code>) to test Success/Failure (UPI QR scan works only in Live mode).
+                    <p style={{ fontSize: '0.75rem', color: '#166534', marginTop: '4px', fontWeight: 600 }}>
+                      You will be redirected safely to PayU Hosted Checkout to complete payment via UPI, Cards, NetBanking, or Wallet.
                     </p>
                   )}
                 </div>

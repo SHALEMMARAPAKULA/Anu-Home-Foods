@@ -2982,7 +2982,7 @@ export const getAllOrdersFromDb = async () => {
     const rawPay = PAYMENTS_DB.slice().reverse().find(p => p.order_id === (o.order_id || o.orderId));
     const safePayment = rawPay ? {
       id: rawPay.id || null,
-      gateway: rawPay.gateway || 'RAZORPAY',
+      gateway: rawPay.gateway || 'PAYU',
       gateway_order_id: rawPay.gateway_order_id || null,
       gateway_payment_id: rawPay.gateway_payment_id || null,
       amount: Number(rawPay.amount ?? o.total_amount ?? 0),
@@ -3034,7 +3034,7 @@ export const savePaymentRecord = async (paymentData) => {
           [
             paymentData.order_id,
             paymentData.user_id || null,
-            paymentData.gateway || 'RAZORPAY',
+            paymentData.gateway || 'PAYU',
             paymentData.gateway_order_id || null,
             paymentData.gateway_payment_id,
             paymentData.gateway_signature || null,
@@ -3071,7 +3071,7 @@ export const savePaymentRecord = async (paymentData) => {
             [
               paymentData.order_id,
               paymentData.user_id || null,
-              paymentData.gateway || 'RAZORPAY',
+              paymentData.gateway || 'PAYU',
               paymentData.gateway_order_id,
               paymentData.amount,
               paymentData.currency || 'INR',
@@ -3982,7 +3982,7 @@ export const getAdminPaymentsFromDb = async () => {
     payment_method: order.payment?.payment_method || order.payment_method || 'COD',
     payment_status: order.payment_status || 'PENDING',
     order_status: order.order_status,
-    gateway: order.payment?.gateway || (order.payment_method === 'COD' ? 'COD' : 'RAZORPAY'),
+    gateway: order.payment?.gateway || (order.payment_method === 'COD' ? 'COD' : 'PAYU'),
     gateway_order_id: order.payment?.gateway_order_id || null,
     gateway_payment_id: order.payment?.gateway_payment_id || null,
     gateway_reference:
@@ -4336,9 +4336,13 @@ export const adminDeactivateOutOfStockVariantsInDb = async (productId = null) =>
 };
 
 // =======================================================
-// 9. Secure Online Payment Lifecycle & Webhook Idempotency
+// 9. Secure PayU Payment Lifecycle & Webhook Idempotency
 // =======================================================
-export const createGatewayOrderForOrderInDb = async (userId, orderId, createGatewayOrderFn) => {
+export const createPayuCheckoutSessionInDb = async (
+  userId,
+  orderId,
+  { surl, furl, frontendOrigin = '', buildRequestFn }
+) => {
   const numericUserId = Number(userId);
   const normalizedOrderId = String(orderId || '').trim();
   if (!normalizedOrderId) {
@@ -4361,37 +4365,36 @@ export const createGatewayOrderForOrderInDb = async (userId, orderId, createGate
   }
 
   const expectedAmountRupees = Number(Number(order.total_amount || 0).toFixed(2));
-  const amountInPaise = Math.round(expectedAmountRupees * 100);
-  if (!Number.isInteger(amountInPaise) || amountInPaise < 100) {
+  if (!Number.isFinite(expectedAmountRupees) || expectedAmountRupees <= 0) {
     throw new PaymentValidationError('Invalid order payable amount.', 400, 'INVALID_ORDER_AMOUNT');
   }
 
-  const gatewayOrder = await createGatewayOrderFn({
-    amountInPaise,
-    currency: 'INR',
-    receipt: order.order_id,
-    notes: {
-      order_id: order.order_id,
-      user_id: String(numericUserId)
-    }
+  const compactOrder = order.order_id.replace(/[^a-zA-Z0-9]/g, '').slice(0, 12);
+  const txnid = `${compactOrder}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`.slice(0, 25);
+
+  const checkoutRequest = buildRequestFn({
+    order,
+    txnid,
+    surl,
+    furl,
+    frontendOrigin
   });
 
   await savePaymentRecord({
     order_id: order.order_id,
     user_id: numericUserId,
-    gateway: 'RAZORPAY',
-    gateway_order_id: gatewayOrder.id,
+    gateway: 'PAYU',
+    gateway_order_id: txnid,
     gateway_payment_id: null,
     gateway_signature: null,
     amount: expectedAmountRupees,
-    currency: gatewayOrder.currency || 'INR',
+    currency: 'INR',
     payment_method: 'ONLINE',
     status: 'PROCESSING',
     signature_verified: false,
     failure_reason: null
   });
 
-  // Reset status from FAILED -> PROCESSING when retrying payment
   if (await ensureDb()) {
     try {
       await dbPool.execute(
@@ -4410,45 +4413,22 @@ export const createGatewayOrderForOrderInDb = async (userId, orderId, createGate
   }
 
   return {
+    provider: 'PAYU',
     orderId: order.order_id,
-    gateway: 'RAZORPAY',
-    gatewayOrderId: gatewayOrder.id,
-    amount: amountInPaise,
-    amountRupees: expectedAmountRupees,
-    currency: gatewayOrder.currency || 'INR',
-    sandboxSimulated: Boolean(gatewayOrder.sandboxSimulated),
+    txnid,
+    gatewayOrderId: txnid,
+    amount: expectedAmountRupees,
+    currency: 'INR',
+    actionUrl: checkoutRequest.actionUrl,
+    payuParams: checkoutRequest.payuParams,
+    env: checkoutRequest.env,
+    isTestMode: checkoutRequest.isTestMode,
     order: await getUserOrderByIdFromDb(numericUserId, order.order_id, 'CUSTOMER')
   };
 };
 
-export const verifyRazorpayPaymentInDb = async (
-  userId,
-  { orderId, razorpay_order_id, razorpay_payment_id, razorpay_signature, amount = null, currency = 'INR', paymentMethod = 'ONLINE' },
-  { verifySignatureFn, fetchPaymentFn }
-) => {
-  const numericUserId = Number(userId);
-  const normalizedOrderId = String(orderId || '').trim();
-  const gatewayOrderId = String(razorpay_order_id || '').trim();
-  const gatewayPaymentId = String(razorpay_payment_id || '').trim();
-  const signature = String(razorpay_signature || '').trim();
-
-  if (!normalizedOrderId || !gatewayOrderId || !gatewayPaymentId || !signature) {
-    throw new PaymentValidationError(
-      'orderId, razorpay_order_id, razorpay_payment_id, and razorpay_signature are required.',
-      400,
-      'MISSING_PAYMENT_FIELDS'
-    );
-  }
-
-  const order = await getUserOrderByIdFromDb(numericUserId, normalizedOrderId, 'CUSTOMER');
-  if (order.order_status === 'CANCELLED') {
-    throw new PaymentValidationError('Cannot verify payment for a cancelled order.', 400, 'ORDER_CANCELLED');
-  }
-  if (order.payment_status === 'SUCCESS') {
-    throw new PaymentValidationError('This order has already been paid.', 409, 'ALREADY_PAID');
-  }
-
-  // Duplicate gateway_payment_id check
+const checkDuplicateGatewayPaymentId = async (gatewayPaymentId, expectedOrderId) => {
+  if (!gatewayPaymentId) return;
   let existingByPaymentId = null;
   if (await ensureDb()) {
     try {
@@ -4465,54 +4445,80 @@ export const verifyRazorpayPaymentInDb = async (
   }
 
   if (existingByPaymentId) {
-    if (existingByPaymentId.order_id !== normalizedOrderId) {
+    if (existingByPaymentId.order_id !== expectedOrderId) {
       throw new PaymentValidationError('Duplicate payment reference detected across orders.', 409, 'DUPLICATE_PAYMENT');
     }
     if (existingByPaymentId.status === 'SUCCESS') {
       throw new PaymentValidationError('Payment was already verified.', 409, 'ALREADY_PAID');
     }
   }
+};
 
-  const gatewayRecord = await getPaymentByGatewayOrderId(gatewayOrderId);
-  if (!gatewayRecord || gatewayRecord.order_id !== normalizedOrderId) {
-    throw new PaymentValidationError(
-      'Gateway order ID does not match this ANU HOME FOODS order.',
-      400,
-      'ORDER_ID_MISMATCH'
-    );
+export const handlePayuCallbackInDb = async (
+  body = {},
+  { verifyReverseHashFn, verifyWithPayuApiFn, enforceStrictPaidGuard = false }
+) => {
+  const txnid = String(body.txnid || '').trim();
+  const status = String(body.status || '').trim().toLowerCase();
+  const mihpayid = body.mihpayid ? String(body.mihpayid).trim() : null;
+  const hash = String(body.hash || '').trim();
+  const mode = body.mode ? String(body.mode).trim().toUpperCase() : 'ONLINE';
+  const currency = String(body.currency || 'INR').trim().toUpperCase();
+
+  if (!txnid || !status || !hash) {
+    throw new PaymentValidationError('Missing required PayU callback fields (txnid, status, hash).', 400, 'MISSING_PAYMENT_FIELDS');
   }
 
-  // Validate currency if sent or stored
-  if (String(currency || 'INR').toUpperCase() !== 'INR' || String(gatewayRecord.currency || 'INR').toUpperCase() !== 'INR') {
+  const gatewayRecord = await getPaymentByGatewayOrderId(txnid);
+  if (!gatewayRecord) {
+    throw new PaymentValidationError('PayU transaction reference does not match any order.', 400, 'ORDER_ID_MISMATCH');
+  }
+
+  const orderId = gatewayRecord.order_id;
+  if (body.udf1 && String(body.udf1).trim() !== orderId) {
+    throw new PaymentValidationError('Order ID mismatch in PayU response.', 400, 'ORDER_ID_MISMATCH');
+  }
+
+  const order = await getUserOrderByIdFromDb(gatewayRecord.user_id || 0, orderId, 'ADMIN');
+  if (order.order_status === 'CANCELLED') {
+    throw new PaymentValidationError('Cannot verify payment for a cancelled order.', 400, 'ORDER_CANCELLED');
+  }
+  if (order.payment_status === 'SUCCESS') {
+    if (enforceStrictPaidGuard) {
+      throw new PaymentValidationError('This order has already been paid.', 409, 'ALREADY_PAID');
+    }
+    return { verified: true, alreadyPaid: true, orderId: order.order_id, order };
+  }
+
+  if (mihpayid) {
+    await checkDuplicateGatewayPaymentId(mihpayid, order.order_id);
+  }
+
+  if (currency !== 'INR') {
     throw new PaymentValidationError('Invalid payment currency. Expected INR.', 400, 'CURRENCY_MISMATCH');
   }
 
-  const expectedPaise = Math.round(Number(order.total_amount) * 100);
-  if (amount !== undefined && amount !== null && Number(amount) !== expectedPaise) {
+  const expectedAmount = Number(Number(order.total_amount).toFixed(2));
+  const receivedAmount = Number(body.amount);
+  if (!Number.isFinite(receivedAmount) || Math.abs(receivedAmount - expectedAmount) > 0.01) {
     throw new PaymentValidationError('Payment amount mismatch detected.', 400, 'AMOUNT_MISMATCH');
   }
 
-  // Server-side HMAC-SHA256 verification
-  const isSigValid = verifySignatureFn({
-    gatewayOrderId,
-    gatewayPaymentId,
-    signature
-  });
-
-  if (!isSigValid) {
+  // Server-side SHA-512 reverse hash verification
+  if (!verifyReverseHashFn(body)) {
     await savePaymentRecord({
       order_id: order.order_id,
-      user_id: numericUserId,
-      gateway: 'RAZORPAY',
-      gateway_order_id: gatewayOrderId,
-      gateway_payment_id: gatewayPaymentId,
+      user_id: order.user_id,
+      gateway: 'PAYU',
+      gateway_order_id: txnid,
+      gateway_payment_id: mihpayid,
       gateway_signature: null,
-      amount: Number(order.total_amount),
+      amount: expectedAmount,
       currency: 'INR',
-      payment_method: paymentMethod || 'ONLINE',
+      payment_method: mode,
       status: 'FAILED',
       signature_verified: false,
-      failure_reason: 'Signature verification failed'
+      failure_reason: 'PayU reverse hash signature verification failed'
     });
     if (await ensureDb()) {
       await dbPool.execute(`UPDATE orders SET payment_status = 'FAILED' WHERE order_id = ? AND payment_status != 'SUCCESS'`, [order.order_id]);
@@ -4520,53 +4526,80 @@ export const verifyRazorpayPaymentInDb = async (
       const rawOrder = ORDERS_DB.find(o => o.order_id === order.order_id);
       if (rawOrder && rawOrder.payment_status !== 'SUCCESS') rawOrder.payment_status = 'FAILED';
     }
-    throw new PaymentValidationError('Invalid payment signature.', 400, 'INVALID_PAYMENT_SIGNATURE');
+    throw new PaymentValidationError('Invalid PayU response signature.', 400, 'INVALID_PAYMENT_SIGNATURE');
   }
 
-  // Live Razorpay REST API cross-check when payment exists in Razorpay servers
-  let resolvedMethod = String(paymentMethod || 'ONLINE').toUpperCase();
-  if (typeof fetchPaymentFn === 'function') {
-    const rzpPayment = await fetchPaymentFn(gatewayPaymentId);
-    if (rzpPayment) {
-      if (String(rzpPayment.order_id || '') !== gatewayOrderId) {
-        throw new PaymentValidationError('Razorpay payment does not belong to this gateway order.', 400, 'ORDER_ID_MISMATCH');
+  if (status !== 'success') {
+    const failureReason = String(body.error_Message || body.field9 || body.error || `PayU payment status: ${status}`).slice(0, 400);
+    await savePaymentRecord({
+      order_id: order.order_id,
+      user_id: order.user_id,
+      gateway: 'PAYU',
+      gateway_order_id: txnid,
+      gateway_payment_id: mihpayid,
+      gateway_signature: hash,
+      amount: expectedAmount,
+      currency: 'INR',
+      payment_method: mode,
+      status: 'FAILED',
+      signature_verified: true,
+      failure_reason: failureReason
+    });
+    if (await ensureDb()) {
+      await dbPool.execute(`UPDATE orders SET payment_status = 'FAILED' WHERE order_id = ? AND payment_status != 'SUCCESS'`, [order.order_id]);
+    } else {
+      const rawOrder = ORDERS_DB.find(o => o.order_id === order.order_id);
+      if (rawOrder && rawOrder.payment_status !== 'SUCCESS') rawOrder.payment_status = 'FAILED';
+    }
+    return {
+      verified: false,
+      status: 'FAILED',
+      orderId: order.order_id,
+      failureReason,
+      order: await getUserOrderByIdFromDb(order.user_id || 0, order.order_id, 'ADMIN')
+    };
+  }
+
+  // Server-to-server cross-check via PayU verify_payment API when reachable
+  let resolvedMihpayid = mihpayid || `payu_${txnid}`;
+  let resolvedMode = mode;
+  if (typeof verifyWithPayuApiFn === 'function') {
+    const apiTxn = await verifyWithPayuApiFn(txnid);
+    if (apiTxn) {
+      if (String(apiTxn.status || '').toLowerCase() !== 'success') {
+        throw new PaymentValidationError(
+          `PayU verify_payment did not confirm success (status: ${apiTxn.status}).`,
+          400,
+          'PAYMENT_NOT_CAPTURED'
+        );
       }
-      if (Number(rzpPayment.amount) !== expectedPaise) {
-        throw new PaymentValidationError('Gateway amount does not match server order total.', 400, 'AMOUNT_MISMATCH');
+      if (Math.abs(Number(apiTxn.amt || expectedAmount) - expectedAmount) > 0.01) {
+        throw new PaymentValidationError('PayU gateway amount mismatch.', 400, 'AMOUNT_MISMATCH');
       }
-      if (String(rzpPayment.currency || '').toUpperCase() !== 'INR') {
-        throw new PaymentValidationError('Gateway currency mismatch.', 400, 'CURRENCY_MISMATCH');
-      }
-      if (!['captured', 'authorized'].includes(String(rzpPayment.status || '').toLowerCase())) {
-        throw new PaymentValidationError(`Payment is not completed (status: ${rzpPayment.status}).`, 400, 'PAYMENT_NOT_CAPTURED');
-      }
-      if (rzpPayment.method) {
-        resolvedMethod = String(rzpPayment.method).toUpperCase();
-      }
+      if (apiTxn.mihpayid) resolvedMihpayid = String(apiTxn.mihpayid).trim();
+      if (apiTxn.mode) resolvedMode = String(apiTxn.mode).trim().toUpperCase();
     }
   }
 
-  // Persist verified payment & update order transactionally
+  await checkDuplicateGatewayPaymentId(resolvedMihpayid, order.order_id);
+
   await savePaymentRecord({
     order_id: order.order_id,
-    user_id: numericUserId,
-    gateway: 'RAZORPAY',
-    gateway_order_id: gatewayOrderId,
-    gateway_payment_id: gatewayPaymentId,
-    gateway_signature: signature,
-    amount: Number(order.total_amount),
+    user_id: order.user_id,
+    gateway: 'PAYU',
+    gateway_order_id: txnid,
+    gateway_payment_id: resolvedMihpayid,
+    gateway_signature: hash,
+    amount: expectedAmount,
     currency: 'INR',
-    payment_method: resolvedMethod,
+    payment_method: resolvedMode,
     status: 'SUCCESS',
     signature_verified: true,
     failure_reason: null
   });
 
   if (await ensureDb()) {
-    await dbPool.execute(
-      `UPDATE orders SET payment_status = 'SUCCESS' WHERE order_id = ?`,
-      [order.order_id]
-    );
+    await dbPool.execute(`UPDATE orders SET payment_status = 'SUCCESS' WHERE order_id = ?`, [order.order_id]);
   } else {
     const rawOrder = ORDERS_DB.find(o => o.order_id === order.order_id);
     if (rawOrder) {
@@ -4577,24 +4610,128 @@ export const verifyRazorpayPaymentInDb = async (
 
   return {
     verified: true,
-    order: await getUserOrderByIdFromDb(numericUserId, order.order_id, 'CUSTOMER'),
+    status: 'SUCCESS',
+    orderId: order.order_id,
+    order: await getUserOrderByIdFromDb(order.user_id || 0, order.order_id, 'ADMIN'),
     payment: {
       order_id: order.order_id,
-      gateway: 'RAZORPAY',
-      gateway_order_id: gatewayOrderId,
-      gateway_payment_id: gatewayPaymentId,
-      amount: Number(order.total_amount),
+      gateway: 'PAYU',
+      gateway_order_id: txnid,
+      gateway_payment_id: resolvedMihpayid,
+      amount: expectedAmount,
       currency: 'INR',
-      payment_method: resolvedMethod,
+      payment_method: resolvedMode,
       status: 'SUCCESS',
       signature_verified: true
     }
   };
 };
 
-export const recordRazorpayFailureInDb = async (
+export const verifyPayuOrderByCustomerInDb = async (
   userId,
-  { orderId, razorpay_order_id = null, razorpay_payment_id = null, reason = 'Payment cancelled or failed by user' }
+  body = {},
+  { verifyReverseHashFn, verifyWithPayuApiFn }
+) => {
+  const numericUserId = Number(userId);
+  const normalizedOrderId = String(body.orderId || body.udf1 || '').trim();
+  const txnid = String(body.txnid || body.gatewayOrderId || '').trim();
+  if (!normalizedOrderId) {
+    throw new PaymentValidationError('Order ID is required.', 400, 'INVALID_ORDER_ID');
+  }
+
+  const order = await getUserOrderByIdFromDb(numericUserId, normalizedOrderId, 'CUSTOMER');
+  if (order.payment_status === 'SUCCESS') {
+    throw new PaymentValidationError('This order has already been paid.', 409, 'ALREADY_PAID');
+  }
+
+  // If full PayU hash callback fields were provided, run full callback verification
+  if (body.hash && body.status) {
+    return await handlePayuCallbackInDb(
+      { ...body, txnid: txnid || order.payment?.gateway_order_id, udf1: order.order_id },
+      { verifyReverseHashFn, verifyWithPayuApiFn, enforceStrictPaidGuard: true }
+    );
+  }
+
+  // Otherwise reconcile directly via PayU verify_payment API
+  const activeTxnid = txnid || order.payment?.gateway_order_id;
+  if (!activeTxnid) {
+    throw new PaymentValidationError('No PayU transaction reference found for this order.', 400, 'MISSING_TXNID');
+  }
+  const gatewayRecord = await getPaymentByGatewayOrderId(activeTxnid);
+  if (!gatewayRecord || gatewayRecord.order_id !== order.order_id) {
+    throw new PaymentValidationError('Transaction reference does not match this order.', 400, 'ORDER_ID_MISMATCH');
+  }
+
+  const apiTxn = await verifyWithPayuApiFn(activeTxnid);
+  if (!apiTxn) {
+    throw new PaymentValidationError('PayU verification response unavailable. Check your order after redirect completes.', 400, 'VERIFICATION_UNAVAILABLE');
+  }
+
+  const expectedAmount = Number(Number(order.total_amount).toFixed(2));
+  if (Math.abs(Number(apiTxn.amt || 0) - expectedAmount) > 0.01) {
+    throw new PaymentValidationError('PayU gateway amount mismatch.', 400, 'AMOUNT_MISMATCH');
+  }
+
+  const apiStatus = String(apiTxn.status || '').toLowerCase();
+  const resolvedMihpayid = apiTxn.mihpayid ? String(apiTxn.mihpayid).trim() : `payu_${activeTxnid}`;
+  const resolvedMode = apiTxn.mode ? String(apiTxn.mode).trim().toUpperCase() : 'ONLINE';
+
+  if (apiStatus !== 'success') {
+    const reason = String(apiTxn.error_Message || apiTxn.field9 || `PayU status: ${apiStatus}`).slice(0, 400);
+    await savePaymentRecord({
+      order_id: order.order_id,
+      user_id: numericUserId,
+      gateway: 'PAYU',
+      gateway_order_id: activeTxnid,
+      gateway_payment_id: resolvedMihpayid,
+      amount: expectedAmount,
+      currency: 'INR',
+      payment_method: resolvedMode,
+      status: 'FAILED',
+      signature_verified: true,
+      failure_reason: reason
+    });
+    if (await ensureDb()) {
+      await dbPool.execute(`UPDATE orders SET payment_status = 'FAILED' WHERE order_id = ? AND payment_status != 'SUCCESS'`, [order.order_id]);
+    } else {
+      const rawOrder = ORDERS_DB.find(o => o.order_id === order.order_id);
+      if (rawOrder && rawOrder.payment_status !== 'SUCCESS') rawOrder.payment_status = 'FAILED';
+    }
+    throw new PaymentValidationError(reason, 400, 'PAYMENT_NOT_CAPTURED');
+  }
+
+  await checkDuplicateGatewayPaymentId(resolvedMihpayid, order.order_id);
+  await savePaymentRecord({
+    order_id: order.order_id,
+    user_id: numericUserId,
+    gateway: 'PAYU',
+    gateway_order_id: activeTxnid,
+    gateway_payment_id: resolvedMihpayid,
+    amount: expectedAmount,
+    currency: 'INR',
+    payment_method: resolvedMode,
+    status: 'SUCCESS',
+    signature_verified: true,
+    failure_reason: null
+  });
+  if (await ensureDb()) {
+    await dbPool.execute(`UPDATE orders SET payment_status = 'SUCCESS' WHERE order_id = ?`, [order.order_id]);
+  } else {
+    const rawOrder = ORDERS_DB.find(o => o.order_id === order.order_id);
+    if (rawOrder) rawOrder.payment_status = 'SUCCESS';
+  }
+
+  return {
+    verified: true,
+    status: 'SUCCESS',
+    orderId: order.order_id,
+    order: await getUserOrderByIdFromDb(numericUserId, order.order_id, 'CUSTOMER')
+  };
+};
+
+export const recordPayuFailureInDb = async (
+  userId,
+  { orderId, txnid = null, mihpayid = null, reason = 'Payment cancelled or failed by user' }
 ) => {
   const numericUserId = Number(userId);
   const normalizedOrderId = String(orderId || '').trim();
@@ -4611,9 +4748,9 @@ export const recordRazorpayFailureInDb = async (
   await savePaymentRecord({
     order_id: order.order_id,
     user_id: numericUserId,
-    gateway: 'RAZORPAY',
-    gateway_order_id: razorpay_order_id || null,
-    gateway_payment_id: razorpay_payment_id || null,
+    gateway: 'PAYU',
+    gateway_order_id: txnid || order.payment?.gateway_order_id || null,
+    gateway_payment_id: mihpayid || null,
     gateway_signature: null,
     amount: Number(order.total_amount),
     currency: 'INR',
@@ -4639,29 +4776,28 @@ export const recordRazorpayFailureInDb = async (
   return await getUserOrderByIdFromDb(numericUserId, order.order_id, 'CUSTOMER');
 };
 
-export const processRazorpayWebhookInDb = async ({
+export const processPayuWebhookInDb = async ({
   eventId = null,
   body = {},
   rawBody = null,
-  signature = null,
+  headerSignature = null,
   verifyWebhookFn
 }) => {
-  if (!verifyWebhookFn({ rawBody, signature })) {
-    throw new PaymentValidationError('Invalid Razorpay webhook signature.', 400, 'INVALID_WEBHOOK_SIGNATURE');
+  if (!verifyWebhookFn({ body, rawBody, headerSignature })) {
+    throw new PaymentValidationError('Invalid PayU webhook signature.', 400, 'INVALID_WEBHOOK_SIGNATURE');
   }
 
-  const eventType = String(body?.event || '').trim();
-  const paymentEntity = body?.payload?.payment?.entity || {};
-  const refundEntity = body?.payload?.refund?.entity || {};
-  const gatewayOrderId = paymentEntity.order_id || body?.payload?.order?.entity?.id || null;
-  const gatewayPaymentId = paymentEntity.id || refundEntity.payment_id || null;
+  const txnid = String(body.txnid || body.merchantTransactionId || '').trim();
+  const mihpayid = body.mihpayid || body.paymentId ? String(body.mihpayid || body.paymentId).trim() : null;
+  const rawStatus = String(body.status || body.event || '').trim().toLowerCase();
+  const mode = String(body.mode || body.paymentMode || 'ONLINE').trim().toUpperCase();
 
   const dedupeKey = String(
-    eventId || `${eventType}:${gatewayOrderId || 'none'}:${gatewayPaymentId || 'none'}:${paymentEntity.status || refundEntity.status || 'evt'}`
+    eventId || `${rawStatus}:${txnid || 'none'}:${mihpayid || 'none'}`
   ).trim();
 
   if (PROCESSED_WEBHOOK_EVENTS_DB.has(dedupeKey)) {
-    return { duplicate: true, eventId: dedupeKey, eventType };
+    return { duplicate: true, eventId: dedupeKey, status: rawStatus };
   }
 
   if (await ensureDb()) {
@@ -4672,38 +4808,37 @@ export const processRazorpayWebhookInDb = async ({
       );
       if (dupRows.length > 0) {
         PROCESSED_WEBHOOK_EVENTS_DB.add(dedupeKey);
-        return { duplicate: true, eventId: dedupeKey, eventType };
+        return { duplicate: true, eventId: dedupeKey, status: rawStatus };
       }
     } catch (err) {
       console.warn('MySQL webhook dedupe lookup warning:', err.message);
     }
   }
 
-  let paymentRow = gatewayOrderId ? await getPaymentByGatewayOrderId(gatewayOrderId) : null;
-  if (!paymentRow && gatewayPaymentId) {
+  let paymentRow = txnid ? await getPaymentByGatewayOrderId(txnid) : null;
+  if (!paymentRow && mihpayid) {
     if (await ensureDb()) {
-      const [rows] = await dbPool.execute(`SELECT * FROM payments WHERE gateway_payment_id = ? LIMIT 1`, [gatewayPaymentId]);
+      const [rows] = await dbPool.execute(`SELECT * FROM payments WHERE gateway_payment_id = ? LIMIT 1`, [mihpayid]);
       paymentRow = rows[0] || null;
     } else {
-      paymentRow = PAYMENTS_DB.find(p => p.gateway_payment_id === gatewayPaymentId) || null;
+      paymentRow = PAYMENTS_DB.find(p => p.gateway_payment_id === mihpayid) || null;
     }
   }
 
   if (!paymentRow) {
     PROCESSED_WEBHOOK_EVENTS_DB.add(dedupeKey);
-    return { duplicate: false, ignored: true, reason: 'Payment order not found in store', eventId: dedupeKey };
+    return { duplicate: false, ignored: true, reason: 'Transaction reference not found', eventId: dedupeKey };
   }
 
-  const orderId = paymentRow.order_id;
-  const order = await getUserOrderByIdFromDb(paymentRow.user_id || 0, orderId, 'ADMIN');
+  const order = await getUserOrderByIdFromDb(paymentRow.user_id || 0, paymentRow.order_id, 'ADMIN');
+  const expectedAmount = Number(Number(order.total_amount).toFixed(2));
+  const webhookAmount = body.amount !== undefined ? Number(body.amount) : expectedAmount;
 
-  if (eventType === 'payment.captured' || eventType === 'order.paid') {
-    const paidPaise = Number(paymentEntity.amount || 0);
-    const expectedPaise = Math.round(Number(order.total_amount) * 100);
-    if (paidPaise > 0 && paidPaise !== expectedPaise) {
+  if (['success', 'captured', 'payment.captured'].includes(rawStatus)) {
+    if (!Number.isFinite(webhookAmount) || Math.abs(webhookAmount - expectedAmount) > 0.01) {
       throw new PaymentValidationError('Webhook amount mismatch.', 400, 'AMOUNT_MISMATCH');
     }
-    const curr = String(paymentEntity.currency || 'INR').toUpperCase();
+    const curr = String(body.currency || 'INR').toUpperCase();
     if (curr !== 'INR') {
       throw new PaymentValidationError('Webhook currency mismatch.', 400, 'CURRENCY_MISMATCH');
     }
@@ -4711,12 +4846,12 @@ export const processRazorpayWebhookInDb = async ({
     await savePaymentRecord({
       order_id: order.order_id,
       user_id: order.user_id,
-      gateway: 'RAZORPAY',
-      gateway_order_id: gatewayOrderId,
-      gateway_payment_id: gatewayPaymentId,
-      amount: Number(order.total_amount),
+      gateway: 'PAYU',
+      gateway_order_id: txnid || paymentRow.gateway_order_id,
+      gateway_payment_id: mihpayid || paymentRow.gateway_payment_id,
+      amount: expectedAmount,
       currency: 'INR',
-      payment_method: String(paymentEntity.method || 'ONLINE').toUpperCase(),
+      payment_method: mode,
       status: 'SUCCESS',
       signature_verified: true,
       failure_reason: null,
@@ -4729,18 +4864,18 @@ export const processRazorpayWebhookInDb = async ({
       const rawOrder = ORDERS_DB.find(o => o.order_id === order.order_id);
       if (rawOrder) rawOrder.payment_status = 'SUCCESS';
     }
-  } else if (eventType === 'payment.failed') {
+  } else if (['failure', 'failed', 'payment.failed', 'dropped', 'bounced'].includes(rawStatus)) {
     if (order.payment_status !== 'SUCCESS') {
-      const reason = String(paymentEntity.error_description || paymentEntity.error_reason || 'Payment failed at gateway').slice(0, 400);
+      const reason = String(body.error_Message || body.field9 || body.error || 'Payment failed at PayU').slice(0, 400);
       await savePaymentRecord({
         order_id: order.order_id,
         user_id: order.user_id,
-        gateway: 'RAZORPAY',
-        gateway_order_id: gatewayOrderId,
-        gateway_payment_id: gatewayPaymentId,
-        amount: Number(order.total_amount),
+        gateway: 'PAYU',
+        gateway_order_id: txnid || paymentRow.gateway_order_id,
+        gateway_payment_id: mihpayid || paymentRow.gateway_payment_id,
+        amount: expectedAmount,
         currency: 'INR',
-        payment_method: String(paymentEntity.method || 'ONLINE').toUpperCase(),
+        payment_method: mode,
         status: 'FAILED',
         signature_verified: true,
         failure_reason: reason,
@@ -4753,16 +4888,16 @@ export const processRazorpayWebhookInDb = async ({
         if (rawOrder && rawOrder.payment_status !== 'SUCCESS') rawOrder.payment_status = 'FAILED';
       }
     }
-  } else if (eventType === 'refund.processed') {
+  } else if (['refund', 'refunded', 'refund.processed'].includes(rawStatus)) {
     await savePaymentRecord({
       order_id: order.order_id,
       user_id: order.user_id,
-      gateway: 'RAZORPAY',
-      gateway_order_id: gatewayOrderId,
-      gateway_payment_id: gatewayPaymentId,
-      amount: Number(order.total_amount),
+      gateway: 'PAYU',
+      gateway_order_id: txnid || paymentRow.gateway_order_id,
+      gateway_payment_id: mihpayid || paymentRow.gateway_payment_id,
+      amount: expectedAmount,
       currency: 'INR',
-      payment_method: paymentRow.payment_method || 'ONLINE',
+      payment_method: paymentRow.payment_method || mode,
       status: 'REFUNDED',
       signature_verified: true,
       failure_reason: null,
@@ -4777,7 +4912,7 @@ export const processRazorpayWebhookInDb = async ({
   }
 
   PROCESSED_WEBHOOK_EVENTS_DB.add(dedupeKey);
-  return { duplicate: false, eventId: dedupeKey, eventType, orderId: order.order_id };
+  return { duplicate: false, eventId: dedupeKey, status: rawStatus, orderId: order.order_id };
 };
 
 export const adminMarkCodCollectedInDb = async (orderId) => {
