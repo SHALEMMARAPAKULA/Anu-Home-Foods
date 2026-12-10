@@ -8,7 +8,7 @@ import Loading from '../components/Loading';
 const EMPTY_ZONE = {
   zone_name: '',
   pincode: '',
-  delivery_fee: 50,
+  delivery_fee: 0,
   estimated_hours: 48,
   bulk_free_delivery_threshold: 500,
   is_active: true

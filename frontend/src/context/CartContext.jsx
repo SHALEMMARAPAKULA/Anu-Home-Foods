@@ -353,7 +353,7 @@ export const CartProvider = ({ children }) => {
 
   const subtotal = cartItems.reduce((sum, item) => sum + (Number(item.unitPrice) * Number(item.quantity)), 0);
   const discountAmount = Math.round((subtotal * discountPercent) / 100);
-  const shippingFee = subtotal >= 500 || coupon === 'FREESHIP' || subtotal === 0 ? 0 : 50;
+  const shippingFee = 0;
   const grandTotal = Math.max(0, subtotal - discountAmount + shippingFee);
 
   return (
