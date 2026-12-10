@@ -1,12 +1,12 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { Package, AlertCircle, XCircle, Clock, CheckCircle2, Truck, CreditCard } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import Loading from '../components/Loading';
 import EmptyState from '../components/EmptyState';
 import api from '../services/api';
-import { launchRazorpayForOrder } from '../utils/razorpayCheckout';
+import { launchPayuForOrder } from '../utils/payuCheckout';
 
 const STATUS_BADGE_COLORS = {
   PENDING_APPROVAL: { bg: '#fff7ed', color: '#9a3412', border: '#fed7aa' },
@@ -22,6 +22,7 @@ const CANCELLABLE_STATUSES = ['PENDING_APPROVAL', 'ACCEPTED'];
 const Orders = () => {
   const { token } = useAuth();
   const { t, language } = useLanguage();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -45,8 +46,18 @@ const Orders = () => {
   useEffect(() => {
     window.scrollTo(0, 0);
     document.title = `${t('orders.title')} | ${t('brand.name')}`;
+    const payState = searchParams.get('payment');
+    const payOrderId = searchParams.get('orderId');
+    const payReason = searchParams.get('reason');
+    if (payState === 'success' && payOrderId) {
+      setPaymentMessage(`Payment verified via PayU for order ${payOrderId}!`);
+      setSearchParams({}, { replace: true });
+    } else if (payState === 'failed') {
+      setError(`Payment was not completed${payOrderId ? ` for order ${payOrderId}` : ''}${payReason ? `: ${payReason}` : ''}. You can retry below.`);
+      setSearchParams({}, { replace: true });
+    }
     loadOrders();
-  }, [language, loadOrders, t]);
+  }, [language, loadOrders, t, searchParams, setSearchParams]);
 
   const handleCancelOrder = async (orderId) => {
     if (!window.confirm(t('orders.cancelConfirm'))) return;
@@ -68,24 +79,18 @@ const Orders = () => {
     setError(null);
     setPaymentMessage(null);
 
-    const payRes = await launchRazorpayForOrder({
+    const payRes = await launchPayuForOrder({
       orderId: order.order_id,
-      prefill: {
-        name: order.customer_name,
-        email: order.customer_email,
-        phone: order.customer_phone
-      },
       token
     });
-    setRetryingId(null);
 
-    if (payRes && payRes.success && payRes.order) {
-      setOrders(prev => prev.map(o => (o.order_id === order.order_id ? payRes.order : o)));
-      setPaymentMessage(`Payment verified for order ${order.order_id}!`);
-    } else {
-      await loadOrders();
-      setError(payRes?.message || 'Online payment was not completed.');
+    if (payRes && payRes.redirecting) {
+      return;
     }
+
+    setRetryingId(null);
+    await loadOrders();
+    setError(payRes?.message || 'Online payment could not be initiated.');
   };
 
   if (loading) {

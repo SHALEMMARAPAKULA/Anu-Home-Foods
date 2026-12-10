@@ -49,6 +49,7 @@ app.use(express.json({
     }
   }
 }));
+app.use(express.urlencoded({ extended: true }));
 
 // API Root & Health Check
 app.get('/', (req, res) => {

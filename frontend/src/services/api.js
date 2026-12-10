@@ -694,15 +694,16 @@ export const api = {
     api.adminRequest(`/customers/${userId}/status`, { method: 'PUT', body: { is_active: Boolean(isActive) } }, token),
 
   // -------------------------------------------------------
-  // SECURE PAYMENT GATEWAY API METHODS (RAZORPAY)
+  // SECURE PAYMENT GATEWAY API METHODS (PAYU)
   // -------------------------------------------------------
-  createPaymentOrder: async (orderId, token = null) => {
+  createPaymentOrder: async (orderId, token = null, frontendOrigin = null) => {
     try {
       const authToken = token || localStorage.getItem('anu_foods_token');
+      const origin = frontendOrigin || (typeof window !== 'undefined' ? window.location.origin : '');
       const res = await fetchWithTimeout(`${API_BASE_URL}/payments/create-order`, {
         method: 'POST',
         headers: getAuthHeaders(authToken),
-        body: JSON.stringify({ orderId })
+        body: JSON.stringify({ orderId, frontendOrigin: origin })
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
