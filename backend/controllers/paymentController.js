@@ -28,10 +28,10 @@ const handlePaymentError = (res, err, fallbackMessage) => {
       message: err.message
     });
   }
-  console.error(fallbackMessage, err);
+  console.error(fallbackMessage, err.message);
   return res.status(err.gatewayStatus || 500).json({
     success: false,
-    message: err.message || fallbackMessage
+    message: process.env.NODE_ENV === 'production' ? fallbackMessage : (err.message || fallbackMessage)
   });
 };
 
@@ -40,12 +40,20 @@ const isAllowedFrontendOrigin = (urlStr) => {
   try {
     const parsed = new URL(urlStr.trim());
     if (!['http:', 'https:'].includes(parsed.protocol)) return false;
-    if (process.env.FRONTEND_URL) {
-      const allowedList = process.env.FRONTEND_URL.split(',').map(s => s.trim()).filter(Boolean);
-      if (allowedList.some(origin => parsed.origin === new URL(origin).origin)) return true;
+    const configured = [process.env.FRONTEND_URL, process.env.CORS_ORIGIN]
+      .filter(Boolean)
+      .flatMap(val => val.split(',').map(s => s.trim()).filter(Boolean));
+    if (configured.some(origin => {
+      try {
+        return parsed.origin === new URL(origin).origin;
+      } catch {
+        return false;
+      }
+    })) {
+      return true;
     }
     if (/^(localhost|127\.0\.0\.1)$/i.test(parsed.hostname)) return true;
-    if (/^[a-z0-9-]+\.vercel\.app$/i.test(parsed.hostname)) return true;
+    if (/^anu-home-foods[a-z0-9-]*\.vercel\.app$/i.test(parsed.hostname)) return true;
     return false;
   } catch {
     return false;

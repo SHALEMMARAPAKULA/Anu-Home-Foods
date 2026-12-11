@@ -4928,6 +4928,9 @@ export const processPayuWebhookInDb = async ({
   const webhookAmount = body.amount !== undefined ? Number(body.amount) : expectedAmount;
 
   if (['success', 'captured', 'payment.captured'].includes(rawStatus)) {
+    if (order.order_status === 'CANCELLED') {
+      throw new PaymentValidationError('Cannot mark a cancelled order as paid.', 409, 'ORDER_CANCELLED');
+    }
     if (!Number.isFinite(webhookAmount) || Math.abs(webhookAmount - expectedAmount) > 0.01) {
       throw new PaymentValidationError('Webhook amount mismatch.', 400, 'AMOUNT_MISMATCH');
     }
@@ -4936,12 +4939,32 @@ export const processPayuWebhookInDb = async ({
       throw new PaymentValidationError('Webhook currency mismatch.', 400, 'CURRENCY_MISMATCH');
     }
 
+    const resolvedGatewayPaymentId = mihpayid || paymentRow.gateway_payment_id;
+    if (order.payment_status === 'SUCCESS') {
+      if (resolvedGatewayPaymentId) {
+        try {
+          await checkDuplicateGatewayPaymentId(resolvedGatewayPaymentId, order.order_id);
+        } catch (err) {
+          if (err?.code === 'ALREADY_PAID') {
+            PROCESSED_WEBHOOK_EVENTS_DB.add(dedupeKey);
+            return { duplicate: true, alreadyPaid: true, eventId: dedupeKey, status: rawStatus, orderId: order.order_id };
+          }
+          throw err;
+        }
+      }
+      PROCESSED_WEBHOOK_EVENTS_DB.add(dedupeKey);
+      return { duplicate: true, alreadyPaid: true, eventId: dedupeKey, status: rawStatus, orderId: order.order_id };
+    }
+    if (resolvedGatewayPaymentId) {
+      await checkDuplicateGatewayPaymentId(resolvedGatewayPaymentId, order.order_id);
+    }
+
     await savePaymentRecord({
       order_id: order.order_id,
       user_id: order.user_id,
       gateway: 'PAYU',
       gateway_order_id: txnid || paymentRow.gateway_order_id,
-      gateway_payment_id: mihpayid || paymentRow.gateway_payment_id,
+      gateway_payment_id: resolvedGatewayPaymentId,
       amount: expectedAmount,
       currency: 'INR',
       payment_method: mode,

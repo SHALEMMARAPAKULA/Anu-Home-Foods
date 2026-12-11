@@ -6,6 +6,7 @@ import express from 'express';
 import cors from 'cors';
 import dotenv from 'dotenv';
 import { ensureDb } from './config/db.js';
+import { apiRateLimiter } from './middleware/rateLimiter.js';
 import productRoutes from './routes/productRoutes.js';
 import orderRoutes from './routes/orderRoutes.js';
 import authRoutes from './routes/authRoutes.js';
@@ -21,7 +22,15 @@ dotenv.config();
 const app = express();
 const PORT = process.env.PORT || 5000;
 
+app.disable('x-powered-by');
 app.set('trust proxy', 1);
+
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
 
 const allowedOrigins = (process.env.CORS_ORIGIN || process.env.FRONTEND_URL || '')
   .split(',')
@@ -31,12 +40,14 @@ const allowedOrigins = (process.env.CORS_ORIGIN || process.env.FRONTEND_URL || '
 // Middleware
 app.use(cors({
   origin: (origin, callback) => {
-    // Allow non-browser clients (curl, server health checks)
+    // Allow non-browser server-to-server requests (webhooks, health checks)
     if (!origin) return callback(null, true);
-    if (allowedOrigins.length === 0) return callback(null, true);
     if (allowedOrigins.includes(origin)) return callback(null, true);
     if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) return callback(null, true);
-    if (/^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(origin)) return callback(null, true);
+    if (/^https:\/\/anu-home-foods[a-z0-9-]*\.vercel\.app$/i.test(origin)) return callback(null, true);
+    if (allowedOrigins.length === 0 && process.env.NODE_ENV !== 'production' && !process.env.VERCEL) {
+      return callback(null, true);
+    }
     return callback(null, false);
   },
   credentials: true,
@@ -73,22 +84,21 @@ app.get('/api/health', async (req, res) => {
 
 // Routes
 app.use('/api/products', productRoutes);
-app.use('/api/orders', orderRoutes);
+app.use('/api/orders', apiRateLimiter, orderRoutes);
 app.use('/api/auth', authRoutes);
-app.use('/api/cart', cartRoutes);
-app.use('/api/wishlist', wishlistRoutes);
-app.use('/api/notifications', notificationRoutes);
-app.use('/api/payments', paymentRoutes);
-app.use('/api/reviews', reviewRoutes);
-app.use('/api/admin', adminRoutes);
+app.use('/api/cart', apiRateLimiter, cartRoutes);
+app.use('/api/wishlist', apiRateLimiter, wishlistRoutes);
+app.use('/api/notifications', apiRateLimiter, notificationRoutes);
+app.use('/api/payments', apiRateLimiter, paymentRoutes);
+app.use('/api/reviews', apiRateLimiter, reviewRoutes);
+app.use('/api/admin', apiRateLimiter, adminRoutes);
 
-// Error Handling Middleware
+// Error Handling Middleware (avoid leaking internals/stack in HTTP responses)
 app.use((err, req, res, next) => {
-  console.error(err.stack);
+  console.error('Unhandled API Error:', err.message);
   res.status(500).json({
     success: false,
-    message: 'Internal Server Error',
-    error: err.message
+    message: 'Internal Server Error'
   });
 });
 

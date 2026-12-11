@@ -17,12 +17,15 @@ const pruneRevokedTokens = () => {
 };
 
 export const getJwtSecret = () => {
-  if (process.env.JWT_SECRET) {
-    return process.env.JWT_SECRET;
+  if (process.env.JWT_SECRET && String(process.env.JWT_SECRET).trim().length > 0) {
+    return String(process.env.JWT_SECRET).trim();
   }
-  if ((process.env.NODE_ENV === 'production' || process.env.VERCEL) && !warnedMissingSecret) {
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('CRITICAL SECURITY CONFIG ERROR: JWT_SECRET environment variable must be configured in production.');
+  }
+  if (process.env.VERCEL && !warnedMissingSecret) {
     warnedMissingSecret = true;
-    console.warn('⚠️ JWT_SECRET is not set in production environment variables.');
+    console.warn('⚠️ JWT_SECRET is not set in environment variables.');
   }
   return DEFAULT_DEV_SECRET;
 };
