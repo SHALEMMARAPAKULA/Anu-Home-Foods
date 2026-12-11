@@ -20,12 +20,14 @@ import Profile from './pages/Profile';
 import About from './pages/About';
 import Contact from './pages/Contact';
 import AdminDashboard from './pages/AdminDashboard';
+import AdminAnalytics from './pages/AdminAnalytics';
 import AdminLogin from './pages/AdminLogin';
 import AdminProducts from './pages/AdminProducts';
 import AdminOrders from './pages/AdminOrders';
 import AdminCustomers from './pages/AdminCustomers';
 import AdminPayments from './pages/AdminPayments';
 import AdminDelivery from './pages/AdminDelivery';
+import AdminReviews from './pages/AdminReviews';
 
 import { AuthProvider } from './context/AuthContext';
 import { CartProvider } from './context/CartContext';
@@ -108,6 +110,11 @@ function App() {
                       <AdminDashboard />
                     </AdminProtectedRoute>
                   } />
+                  <Route path="/admin/analytics" element={
+                    <AdminProtectedRoute>
+                      <AdminAnalytics />
+                    </AdminProtectedRoute>
+                  } />
                   <Route path="/admin/products" element={
                     <AdminProtectedRoute>
                       <AdminProducts />
@@ -131,6 +138,11 @@ function App() {
                   <Route path="/admin/delivery" element={
                     <AdminProtectedRoute>
                       <AdminDelivery />
+                    </AdminProtectedRoute>
+                  } />
+                  <Route path="/admin/reviews" element={
+                    <AdminProtectedRoute>
+                      <AdminReviews />
                     </AdminProtectedRoute>
                   } />
                 </Routes>

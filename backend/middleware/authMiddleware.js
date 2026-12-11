@@ -125,3 +125,32 @@ export const authenticateUser = async (req, res, next) => {
     });
   }
 };
+
+export const optionalAuthenticateUser = async (req, res, next) => {
+  try {
+    const token = extractAuthToken(req);
+    if (!token || isTokenRevoked(token)) {
+      req.user = null;
+      return next();
+    }
+
+    let decoded;
+    try {
+      decoded = jwt.verify(token, getJwtSecret());
+    } catch {
+      req.user = null;
+      return next();
+    }
+
+    const user = await findUserById(decoded.id);
+    const isActive = user && (user.is_active !== undefined ? Boolean(Number(user.is_active)) : true);
+    req.user = isActive ? sanitizeUser(user) : null;
+    if (req.user) {
+      req.authToken = token;
+    }
+    return next();
+  } catch {
+    req.user = null;
+    return next();
+  }
+};

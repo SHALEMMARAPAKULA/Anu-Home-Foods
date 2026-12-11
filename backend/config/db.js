@@ -260,6 +260,7 @@ export const USERS_DB = [];
 export const CARTS_DB = [];
 export const WISHLIST_DB = [];
 export const NOTIFICATIONS_DB = [];
+export const REVIEWS_DB = [];
 export const DELIVERY_ZONES_DB = [
   { id: 1, zone_name: 'Vijayawada Central', pincode: '520001', delivery_fee: 0.00, estimated_hours: 24, bulk_free_delivery_threshold: 500.00, is_active: true },
   { id: 2, zone_name: 'Guntur Urban', pincode: '522002', delivery_fee: 0.00, estimated_hours: 24, bulk_free_delivery_threshold: 500.00, is_active: true },
@@ -289,6 +290,8 @@ let orderSchemaChecked = false;
 let notificationSchemaChecked = false;
 let inventorySchemaChecked = false;
 let paymentSchemaChecked = false;
+let reviewSchemaChecked = false;
+let analyticsSchemaChecked = false;
 let catalogSyncedToDb = false;
 
 const syncCatalogToDb = async (conn) => {
@@ -420,12 +423,14 @@ const initDbPool = async () => {
     lastLoggedReason = null;
     console.log('✅ MySQL Database Connected successfully');
 
-    if (!cartSchemaChecked || !orderSchemaChecked || !notificationSchemaChecked || !inventorySchemaChecked || !paymentSchemaChecked) {
+    if (!cartSchemaChecked || !orderSchemaChecked || !notificationSchemaChecked || !inventorySchemaChecked || !paymentSchemaChecked || !reviewSchemaChecked || !analyticsSchemaChecked) {
       cartSchemaChecked = true;
       orderSchemaChecked = true;
       notificationSchemaChecked = true;
       inventorySchemaChecked = true;
       paymentSchemaChecked = true;
+      reviewSchemaChecked = true;
+      analyticsSchemaChecked = true;
       try {
         await conn.execute(
           `CREATE TABLE IF NOT EXISTS store_settings (
@@ -436,6 +441,24 @@ const initDbPool = async () => {
         ).catch(() => {});
         await conn.execute(
           `INSERT IGNORE INTO store_settings (setting_key, setting_value) VALUES ('low_stock_threshold', '5')`
+        ).catch(() => {});
+        await conn.execute(
+          `CREATE TABLE IF NOT EXISTS reviews (
+             id INT AUTO_INCREMENT PRIMARY KEY,
+             user_id INT NOT NULL,
+             product_id VARCHAR(50) NOT NULL,
+             order_id VARCHAR(50) NOT NULL,
+             rating INT NOT NULL CHECK (rating BETWEEN 1 AND 5),
+             review_text TEXT NOT NULL,
+             is_approved BOOLEAN DEFAULT TRUE,
+             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+             UNIQUE KEY unique_order_product_review (user_id, product_id, order_id),
+             INDEX idx_reviews_product_approved (product_id, is_approved),
+             FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+             FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE,
+             FOREIGN KEY (order_id) REFERENCES orders(order_id) ON DELETE CASCADE
+           )`
         ).catch(() => {});
         // Fast metadata check via INFORMATION_SCHEMA so warm/existing schemas avoid 5+ cold-start ALTER queries
         const [cols] = await conn.execute(
@@ -492,6 +515,34 @@ const initDbPool = async () => {
         }
         if (!hasWebhookEventId) {
           await conn.execute(`ALTER TABLE payments ADD COLUMN last_webhook_event_id VARCHAR(120) UNIQUE`).catch(() => {});
+        }
+        // Ensure analytics query performance indexes exist on existing DBs
+        const [idxRows] = await conn.execute(
+          `SELECT TABLE_NAME, INDEX_NAME
+           FROM INFORMATION_SCHEMA.STATISTICS
+           WHERE TABLE_SCHEMA = DATABASE()
+             AND ((TABLE_NAME = 'orders' AND INDEX_NAME IN ('idx_order_created_at', 'idx_order_payment_method_created'))
+               OR (TABLE_NAME = 'order_items' AND INDEX_NAME IN ('idx_order_items_order', 'idx_order_items_product', 'idx_order_items_variant'))
+               OR (TABLE_NAME = 'payments' AND INDEX_NAME = 'idx_payment_status_created'))`
+        );
+        const hasIdx = (tbl, idx) => idxRows.some(r => r.TABLE_NAME === tbl && r.INDEX_NAME === idx);
+        if (!hasIdx('orders', 'idx_order_created_at')) {
+          await conn.execute(`CREATE INDEX idx_order_created_at ON orders (created_at)`).catch(() => {});
+        }
+        if (!hasIdx('orders', 'idx_order_payment_method_created')) {
+          await conn.execute(`CREATE INDEX idx_order_payment_method_created ON orders (payment_method, created_at)`).catch(() => {});
+        }
+        if (!hasIdx('order_items', 'idx_order_items_order')) {
+          await conn.execute(`CREATE INDEX idx_order_items_order ON order_items (order_id)`).catch(() => {});
+        }
+        if (!hasIdx('order_items', 'idx_order_items_product')) {
+          await conn.execute(`CREATE INDEX idx_order_items_product ON order_items (product_id)`).catch(() => {});
+        }
+        if (!hasIdx('order_items', 'idx_order_items_variant')) {
+          await conn.execute(`CREATE INDEX idx_order_items_variant ON order_items (variant_id)`).catch(() => {});
+        }
+        if (!hasIdx('payments', 'idx_payment_status_created')) {
+          await conn.execute(`CREATE INDEX idx_payment_status_created ON payments (status, created_at)`).catch(() => {});
         }
       } catch {
         // schema migration check already completed or handled manually
@@ -884,6 +935,23 @@ export const getAllProductsFromDb = async ({ includeInactive = false, includeSto
 
       const [dbProducts] = await dbPool.execute(productQuery);
       const [dbVariants] = await dbPool.execute(variantQuery);
+      let approvedReviewStats = new Map();
+      try {
+        const [revStats] = await dbPool.execute(
+          `SELECT product_id, ROUND(AVG(rating), 1) AS avg_rating, COUNT(*) AS review_count
+           FROM reviews
+           WHERE is_approved = TRUE
+           GROUP BY product_id`
+        );
+        approvedReviewStats = new Map(
+          revStats.map(r => [
+            r.product_id,
+            { rating: Number(r.avg_rating || 0), reviewsCount: Number(r.review_count || 0) }
+          ])
+        );
+      } catch {
+        // Ignore if reviews table is unavailable during early startup
+      }
 
       const variantsByProduct = new Map();
       for (const v of dbVariants) {
@@ -929,7 +997,12 @@ export const getAllProductsFromDb = async ({ includeInactive = false, includeSto
       }
 
       if (merged.length > 0 || includeInactive) {
-        return merged;
+        return merged.map(item => {
+          const revStat = approvedReviewStats.get(item.id);
+          return revStat
+            ? { ...item, rating: revStat.rating, reviewsCount: revStat.reviewsCount }
+            : item;
+        });
       }
     } catch (err) {
       console.warn('MySQL getAllProducts error:', err.message);
@@ -943,8 +1016,16 @@ export const getAllProductsFromDb = async ({ includeInactive = false, includeSto
       const rawVariants = getInMemoryVariantsForProduct(p, { includeInactive });
       const enrichedVariants = rawVariants.map(v => enrichVariantStockView(v, threshold, includeStockNumbers));
       const productStockStatus = summarizeProductStockStatus(enrichedVariants, isActive);
+      const approvedReviews = REVIEWS_DB.filter(r => r.product_id === p.id && Boolean(r.is_approved));
+      const hasLiveReviews = approvedReviews.length > 0;
+      const liveAvg = hasLiveReviews
+        ? Number((approvedReviews.reduce((sum, r) => sum + Number(r.rating), 0) / approvedReviews.length).toFixed(1))
+        : p.rating;
+      const liveCount = hasLiveReviews ? approvedReviews.length : p.reviewsCount;
       const item = {
         ...p,
+        rating: liveAvg,
+        reviewsCount: liveCount,
         is_active: isActive,
         stockStatus: productStockStatus,
         stockLabel: formatStockLabel(productStockStatus),
@@ -4944,4 +5025,1125 @@ export const adminMarkCodCollectedInDb = async (orderId) => {
   }
 
   return await adminUpdateOrderStatusInDb(normalizedOrderId, { paymentStatus: 'SUCCESS' });
+};
+
+// =======================================================
+// 11. Verified Customer Reviews & Ratings Repository
+// =======================================================
+export class ReviewValidationError extends Error {
+  constructor(message, status = 400, code = 'REVIEW_VALIDATION_ERROR', extra = {}) {
+    super(message);
+    this.name = 'ReviewValidationError';
+    this.status = status;
+    this.code = code;
+    Object.assign(this, extra);
+  }
+}
+
+let nextInMemoryReviewId = 1;
+
+const validateReviewRating = (rawRating) => {
+  const num = Number(rawRating);
+  if (!Number.isInteger(num) || num < 1 || num > 5) {
+    throw new ReviewValidationError('Rating must be a whole number between 1 and 5.', 400, 'INVALID_RATING');
+  }
+  return num;
+};
+
+const validateReviewText = (rawText) => {
+  const clean = String(rawText ?? '').trim();
+  if (clean.length < 3 || clean.length > 2000) {
+    throw new ReviewValidationError(
+      'Review comment must be between 3 and 2000 characters.',
+      400,
+      'INVALID_REVIEW_TEXT'
+    );
+  }
+  return clean;
+};
+
+const formatReviewRecord = (row, extra = {}) => ({
+  id: Number(row.id),
+  user_id: Number(row.user_id),
+  customer_name: row.customer_name || extra.customer_name || 'Verified Customer',
+  customer_email: row.customer_email || extra.customer_email || undefined,
+  product_id: String(row.product_id),
+  product_name: row.product_name || extra.product_name || row.product_id,
+  order_id: String(row.order_id),
+  rating: Number(row.rating),
+  review_text: String(row.review_text || ''),
+  is_approved: Boolean(Number(row.is_approved)),
+  verified_purchase: true,
+  created_at: row.created_at,
+  updated_at: row.updated_at
+});
+
+const syncProductReviewStatsInMysql = async (productId) => {
+  if (!(await ensureDb())) return;
+  try {
+    const [statsRows] = await dbPool.execute(
+      `SELECT ROUND(COALESCE(AVG(rating), 0), 1) AS avg_rating, COUNT(*) AS rev_count
+       FROM reviews
+       WHERE product_id = ? AND is_approved = TRUE`,
+      [productId]
+    );
+    const avg = Number(statsRows[0]?.avg_rating || 0);
+    const cnt = Number(statsRows[0]?.rev_count || 0);
+    await dbPool.execute(
+      `UPDATE products SET rating = ?, reviews_count = ? WHERE id = ?`,
+      [avg, cnt, productId]
+    );
+  } catch {
+    // Non-fatal stats sync
+  }
+};
+
+export const getProductReviewsFromDb = async (productId, requestingUserId = null) => {
+  const cleanProductId = String(productId || '').trim();
+  if (!cleanProductId) {
+    throw new ReviewValidationError('Product ID is required.', 400, 'INVALID_PRODUCT_ID');
+  }
+
+  const product = await getProductByIdFromDb(cleanProductId, { includeInactive: true });
+  if (!product) {
+    throw new ReviewValidationError('Product not found.', 404, 'PRODUCT_NOT_FOUND');
+  }
+
+  const numericUserId = requestingUserId ? Number(requestingUserId) : null;
+
+  if (await ensureDb()) {
+    const [approvedRows] = await dbPool.execute(
+      `SELECT r.*, u.name AS customer_name, p.name AS product_name
+       FROM reviews r
+       LEFT JOIN users u ON u.id = r.user_id
+       LEFT JOIN products p ON p.id = r.product_id
+       WHERE r.product_id = ? AND r.is_approved = TRUE
+       ORDER BY r.updated_at DESC, r.created_at DESC, r.id DESC`,
+      [cleanProductId]
+    );
+
+    const reviews = approvedRows.map(r => formatReviewRecord(r));
+    const reviewCount = reviews.length;
+    const averageRating = reviewCount > 0
+      ? Number((reviews.reduce((sum, r) => sum + Number(r.rating), 0) / reviewCount).toFixed(1))
+      : 0;
+
+    let myReviews = [];
+    let eligibleOrders = [];
+    if (numericUserId && Number.isInteger(numericUserId)) {
+      const [myRows] = await dbPool.execute(
+        `SELECT r.*, u.name AS customer_name, p.name AS product_name
+         FROM reviews r
+         LEFT JOIN users u ON u.id = r.user_id
+         LEFT JOIN products p ON p.id = r.product_id
+         WHERE r.product_id = ? AND r.user_id = ?
+         ORDER BY r.created_at DESC, r.id DESC`,
+        [cleanProductId, numericUserId]
+      );
+      myReviews = myRows.map(r => formatReviewRecord(r));
+
+      const reviewedOrderIds = new Set(myReviews.map(r => r.order_id));
+      const [purchasedRows] = await dbPool.execute(
+        `SELECT DISTINCT o.order_id, o.order_status, o.created_at
+         FROM orders o
+         INNER JOIN order_items oi ON oi.order_id = o.order_id
+         WHERE o.user_id = ? AND oi.product_id = ? AND o.order_status != 'CANCELLED'
+         ORDER BY o.created_at DESC`,
+        [numericUserId, cleanProductId]
+      );
+      eligibleOrders = purchasedRows
+        .filter(o => !reviewedOrderIds.has(o.order_id))
+        .map(o => ({
+          order_id: o.order_id,
+          order_status: o.order_status,
+          created_at: o.created_at
+        }));
+    }
+
+    return {
+      productId: cleanProductId,
+      averageRating,
+      reviewCount,
+      reviews,
+      myReviews,
+      eligibleOrders,
+      canReview: eligibleOrders.length > 0,
+      hasPurchased: eligibleOrders.length > 0 || myReviews.length > 0
+    };
+  }
+
+  // In-memory fallback
+  const productReviews = REVIEWS_DB.filter(r => r.product_id === cleanProductId);
+  const approvedReviews = productReviews
+    .filter(r => Boolean(r.is_approved))
+    .sort((a, b) => new Date(b.updated_at || b.created_at) - new Date(a.updated_at || a.created_at) || b.id - a.id)
+    .map(r => {
+      const author = USERS_DB.find(u => Number(u.id) === Number(r.user_id));
+      return formatReviewRecord(r, {
+        customer_name: author?.name || 'Verified Customer',
+        product_name: product.name
+      });
+    });
+
+  const reviewCount = approvedReviews.length;
+  const averageRating = reviewCount > 0
+    ? Number((approvedReviews.reduce((sum, r) => sum + Number(r.rating), 0) / reviewCount).toFixed(1))
+    : 0;
+
+  let myReviews = [];
+  let eligibleOrders = [];
+  if (numericUserId && Number.isInteger(numericUserId)) {
+    myReviews = productReviews
+      .filter(r => Number(r.user_id) === numericUserId)
+      .sort((a, b) => b.id - a.id)
+      .map(r => {
+        const author = USERS_DB.find(u => Number(u.id) === Number(r.user_id));
+        return formatReviewRecord(r, {
+          customer_name: author?.name || 'Verified Customer',
+          product_name: product.name
+        });
+      });
+
+    const reviewedOrderIds = new Set(myReviews.map(r => r.order_id));
+    eligibleOrders = ORDERS_DB
+      .filter(o =>
+        Number(o.user_id) === numericUserId &&
+        o.order_status !== 'CANCELLED' &&
+        Array.isArray(o.items) &&
+        o.items.some(i => i.product_id === cleanProductId)
+      )
+      .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
+      .filter(o => !reviewedOrderIds.has(o.order_id))
+      .map(o => ({
+        order_id: o.order_id,
+        order_status: o.order_status,
+        created_at: o.created_at
+      }));
+  }
+
+  return {
+    productId: cleanProductId,
+    averageRating,
+    reviewCount,
+    reviews: approvedReviews,
+    myReviews,
+    eligibleOrders,
+    canReview: eligibleOrders.length > 0,
+    hasPurchased: eligibleOrders.length > 0 || myReviews.length > 0
+  };
+};
+
+export const createProductReviewInDb = async (userId, payload = {}) => {
+  const numericUserId = Number(userId);
+  if (!Number.isInteger(numericUserId) || numericUserId <= 0) {
+    throw new ReviewValidationError('Authentication required.', 401, 'UNAUTHORIZED');
+  }
+
+  const cleanProductId = String(payload.productId || payload.product_id || '').trim();
+  if (!cleanProductId) {
+    throw new ReviewValidationError('Product ID is required.', 400, 'INVALID_PRODUCT_ID');
+  }
+
+  const product = await getProductByIdFromDb(cleanProductId, { includeInactive: true });
+  if (!product) {
+    throw new ReviewValidationError('Product not found.', 404, 'PRODUCT_NOT_FOUND');
+  }
+
+  const rating = validateReviewRating(payload.rating);
+  const reviewText = validateReviewText(payload.reviewText ?? payload.review_text);
+  const requestedOrderId = String(payload.orderId || payload.order_id || '').trim() || null;
+
+  if (await ensureDb()) {
+    const [purchasedOrders] = await dbPool.execute(
+      `SELECT DISTINCT o.order_id, o.created_at
+       FROM orders o
+       INNER JOIN order_items oi ON oi.order_id = o.order_id
+       WHERE o.user_id = ? AND oi.product_id = ? AND o.order_status != 'CANCELLED'
+       ORDER BY o.created_at DESC`,
+      [numericUserId, cleanProductId]
+    );
+
+    if (purchasedOrders.length === 0) {
+      throw new ReviewValidationError(
+        'Only customers who have purchased this product can write a review.',
+        403,
+        'PURCHASE_REQUIRED'
+      );
+    }
+
+    const [existingRows] = await dbPool.execute(
+      `SELECT order_id FROM reviews WHERE user_id = ? AND product_id = ?`,
+      [numericUserId, cleanProductId]
+    );
+    const reviewedOrders = new Set(existingRows.map(r => r.order_id));
+
+    let chosenOrderId = requestedOrderId;
+    if (chosenOrderId) {
+      const ownsOrder = purchasedOrders.some(o => o.order_id === chosenOrderId);
+      if (!ownsOrder) {
+        throw new ReviewValidationError(
+          'You can only review products from your own active purchased orders.',
+          403,
+          'ORDER_NOT_ELIGIBLE'
+        );
+      }
+      if (reviewedOrders.has(chosenOrderId)) {
+        throw new ReviewValidationError(
+          'You have already submitted a review for this order item. Please edit your existing review instead.',
+          409,
+          'DUPLICATE_REVIEW'
+        );
+      }
+    } else {
+      const nextEligible = purchasedOrders.find(o => !reviewedOrders.has(o.order_id));
+      if (!nextEligible) {
+        throw new ReviewValidationError(
+          'You have already reviewed this product for your purchased order(s). Please edit your existing review instead.',
+          409,
+          'DUPLICATE_REVIEW'
+        );
+      }
+      chosenOrderId = nextEligible.order_id;
+    }
+
+    try {
+      const [insertRes] = await dbPool.execute(
+        `INSERT INTO reviews (user_id, product_id, order_id, rating, review_text, is_approved)
+         VALUES (?, ?, ?, ?, ?, TRUE)`,
+        [numericUserId, cleanProductId, chosenOrderId, rating, reviewText]
+      );
+      await syncProductReviewStatsInMysql(cleanProductId);
+      const [rows] = await dbPool.execute(
+        `SELECT r.*, u.name AS customer_name, p.name AS product_name
+         FROM reviews r
+         LEFT JOIN users u ON u.id = r.user_id
+         LEFT JOIN products p ON p.id = r.product_id
+         WHERE r.id = ? LIMIT 1`,
+        [insertRes.insertId]
+      );
+      const summary = await getProductReviewsFromDb(cleanProductId, numericUserId);
+      return { review: formatReviewRecord(rows[0]), summary };
+    } catch (err) {
+      if (err?.code === 'ER_DUP_ENTRY' || err?.errno === 1062) {
+        throw new ReviewValidationError(
+          'You have already submitted a review for this order item.',
+          409,
+          'DUPLICATE_REVIEW'
+        );
+      }
+      throw err;
+    }
+  }
+
+  // In-memory fallback
+  const purchasedOrders = ORDERS_DB
+    .filter(o =>
+      Number(o.user_id) === numericUserId &&
+      o.order_status !== 'CANCELLED' &&
+      Array.isArray(o.items) &&
+      o.items.some(i => i.product_id === cleanProductId)
+    )
+    .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+
+  if (purchasedOrders.length === 0) {
+    throw new ReviewValidationError(
+      'Only customers who have purchased this product can write a review.',
+      403,
+      'PURCHASE_REQUIRED'
+    );
+  }
+
+  const reviewedOrders = new Set(
+    REVIEWS_DB
+      .filter(r => Number(r.user_id) === numericUserId && r.product_id === cleanProductId)
+      .map(r => r.order_id)
+  );
+
+  let chosenOrderId = requestedOrderId;
+  if (chosenOrderId) {
+    const ownsOrder = purchasedOrders.some(o => o.order_id === chosenOrderId);
+    if (!ownsOrder) {
+      throw new ReviewValidationError(
+        'You can only review products from your own active purchased orders.',
+        403,
+        'ORDER_NOT_ELIGIBLE'
+      );
+    }
+    if (reviewedOrders.has(chosenOrderId)) {
+      throw new ReviewValidationError(
+        'You have already submitted a review for this order item. Please edit your existing review instead.',
+        409,
+        'DUPLICATE_REVIEW'
+      );
+    }
+  } else {
+    const nextEligible = purchasedOrders.find(o => !reviewedOrders.has(o.order_id));
+    if (!nextEligible) {
+      throw new ReviewValidationError(
+        'You have already reviewed this product for your purchased order(s). Please edit your existing review instead.',
+        409,
+        'DUPLICATE_REVIEW'
+      );
+    }
+    chosenOrderId = nextEligible.order_id;
+  }
+
+  const now = new Date().toISOString();
+  const userObj = USERS_DB.find(u => Number(u.id) === numericUserId);
+  const newReview = {
+    id: nextInMemoryReviewId++,
+    user_id: numericUserId,
+    product_id: cleanProductId,
+    order_id: chosenOrderId,
+    rating,
+    review_text: reviewText,
+    is_approved: true,
+    created_at: now,
+    updated_at: now
+  };
+  REVIEWS_DB.push(newReview);
+
+  const summary = await getProductReviewsFromDb(cleanProductId, numericUserId);
+  return {
+    review: formatReviewRecord(newReview, {
+      customer_name: userObj?.name || 'Verified Customer',
+      product_name: product.name
+    }),
+    summary
+  };
+};
+
+export const updateOwnReviewInDb = async (userId, reviewId, payload = {}) => {
+  const numericUserId = Number(userId);
+  if (!Number.isInteger(numericUserId) || numericUserId <= 0) {
+    throw new ReviewValidationError('Authentication required.', 401, 'UNAUTHORIZED');
+  }
+  const numericReviewId = Number(reviewId);
+  if (!Number.isInteger(numericReviewId) || numericReviewId <= 0) {
+    throw new ReviewValidationError('Invalid review ID.', 400, 'INVALID_REVIEW_ID');
+  }
+
+  const hasRating = payload.rating !== undefined;
+  const hasText = payload.reviewText !== undefined || payload.review_text !== undefined;
+  if (!hasRating && !hasText) {
+    throw new ReviewValidationError('Please provide an updated rating or review text.', 400, 'EMPTY_REVIEW_UPDATE');
+  }
+
+  if (await ensureDb()) {
+    const [existingRows] = await dbPool.execute(`SELECT * FROM reviews WHERE id = ? LIMIT 1`, [numericReviewId]);
+    const current = existingRows[0];
+    if (!current) {
+      throw new ReviewValidationError('Review not found.', 404, 'REVIEW_NOT_FOUND');
+    }
+    if (Number(current.user_id) !== numericUserId) {
+      throw new ReviewValidationError('You can only edit your own reviews.', 403, 'FORBIDDEN_REVIEW_EDIT');
+    }
+
+    const nextRating = hasRating ? validateReviewRating(payload.rating) : Number(current.rating);
+    const nextText = hasText ? validateReviewText(payload.reviewText ?? payload.review_text) : current.review_text;
+
+    await dbPool.execute(
+      `UPDATE reviews SET rating = ?, review_text = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?`,
+      [nextRating, nextText, numericReviewId, numericUserId]
+    );
+    await syncProductReviewStatsInMysql(current.product_id);
+
+    const [rows] = await dbPool.execute(
+      `SELECT r.*, u.name AS customer_name, p.name AS product_name
+       FROM reviews r
+       LEFT JOIN users u ON u.id = r.user_id
+       LEFT JOIN products p ON p.id = r.product_id
+       WHERE r.id = ? LIMIT 1`,
+      [numericReviewId]
+    );
+    const summary = await getProductReviewsFromDb(current.product_id, numericUserId);
+    return { review: formatReviewRecord(rows[0]), summary };
+  }
+
+  // In-memory fallback
+  const target = REVIEWS_DB.find(r => Number(r.id) === numericReviewId);
+  if (!target) {
+    throw new ReviewValidationError('Review not found.', 404, 'REVIEW_NOT_FOUND');
+  }
+  if (Number(target.user_id) !== numericUserId) {
+    throw new ReviewValidationError('You can only edit your own reviews.', 403, 'FORBIDDEN_REVIEW_EDIT');
+  }
+
+  if (hasRating) target.rating = validateReviewRating(payload.rating);
+  if (hasText) target.review_text = validateReviewText(payload.reviewText ?? payload.review_text);
+  target.updated_at = new Date().toISOString();
+
+  const userObj = USERS_DB.find(u => Number(u.id) === numericUserId);
+  const product = PRODUCTS_DB.find(p => p.id === target.product_id);
+  const summary = await getProductReviewsFromDb(target.product_id, numericUserId);
+  return {
+    review: formatReviewRecord(target, {
+      customer_name: userObj?.name || 'Verified Customer',
+      product_name: product?.name || target.product_id
+    }),
+    summary
+  };
+};
+
+export const adminGetAllReviewsFromDb = async () => {
+  if (await ensureDb()) {
+    const [rows] = await dbPool.execute(
+      `SELECT r.*, u.name AS customer_name, u.email AS customer_email, p.name AS product_name
+       FROM reviews r
+       LEFT JOIN users u ON u.id = r.user_id
+       LEFT JOIN products p ON p.id = r.product_id
+       ORDER BY r.created_at DESC, r.id DESC`
+    );
+    const reviews = rows.map(r => formatReviewRecord(r));
+    const approvedCount = reviews.filter(r => r.is_approved).length;
+    return {
+      stats: {
+        totalReviews: reviews.length,
+        approvedCount,
+        hiddenCount: reviews.length - approvedCount
+      },
+      reviews
+    };
+  }
+
+  const reviews = [...REVIEWS_DB]
+    .sort((a, b) => new Date(b.created_at) - new Date(a.created_at) || b.id - a.id)
+    .map(r => {
+      const userObj = USERS_DB.find(u => Number(u.id) === Number(r.user_id));
+      const product = PRODUCTS_DB.find(p => p.id === r.product_id);
+      return formatReviewRecord(r, {
+        customer_name: userObj?.name || 'Verified Customer',
+        customer_email: userObj?.email,
+        product_name: product?.name || r.product_id
+      });
+    });
+
+  const approvedCount = reviews.filter(r => r.is_approved).length;
+  return {
+    stats: {
+      totalReviews: reviews.length,
+      approvedCount,
+      hiddenCount: reviews.length - approvedCount
+    },
+    reviews
+  };
+};
+
+export const adminSetReviewApprovalInDb = async (reviewId, isApproved) => {
+  const numericReviewId = Number(reviewId);
+  if (!Number.isInteger(numericReviewId) || numericReviewId <= 0) {
+    throw new AdminValidationError('Invalid review ID.', 400, 'INVALID_REVIEW_ID');
+  }
+  const approvedFlag = Boolean(isApproved);
+
+  if (await ensureDb()) {
+    const [existingRows] = await dbPool.execute(`SELECT * FROM reviews WHERE id = ? LIMIT 1`, [numericReviewId]);
+    const current = existingRows[0];
+    if (!current) {
+      throw new AdminValidationError('Review not found.', 404, 'REVIEW_NOT_FOUND');
+    }
+
+    await dbPool.execute(
+      `UPDATE reviews SET is_approved = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+      [approvedFlag ? 1 : 0, numericReviewId]
+    );
+    await syncProductReviewStatsInMysql(current.product_id);
+
+    const [rows] = await dbPool.execute(
+      `SELECT r.*, u.name AS customer_name, u.email AS customer_email, p.name AS product_name
+       FROM reviews r
+       LEFT JOIN users u ON u.id = r.user_id
+       LEFT JOIN products p ON p.id = r.product_id
+       WHERE r.id = ? LIMIT 1`,
+      [numericReviewId]
+    );
+    return formatReviewRecord(rows[0]);
+  }
+
+  const target = REVIEWS_DB.find(r => Number(r.id) === numericReviewId);
+  if (!target) {
+    throw new AdminValidationError('Review not found.', 404, 'REVIEW_NOT_FOUND');
+  }
+  target.is_approved = approvedFlag;
+  target.updated_at = new Date().toISOString();
+
+  const userObj = USERS_DB.find(u => Number(u.id) === Number(target.user_id));
+  const product = PRODUCTS_DB.find(p => p.id === target.product_id);
+  return formatReviewRecord(target, {
+    customer_name: userObj?.name || 'Verified Customer',
+    customer_email: userObj?.email,
+    product_name: product?.name || target.product_id
+  });
+};
+
+export const adminDeleteReviewInDb = async (reviewId) => {
+  const numericReviewId = Number(reviewId);
+  if (!Number.isInteger(numericReviewId) || numericReviewId <= 0) {
+    throw new AdminValidationError('Invalid review ID.', 400, 'INVALID_REVIEW_ID');
+  }
+
+  if (await ensureDb()) {
+    const [existingRows] = await dbPool.execute(`SELECT id, product_id FROM reviews WHERE id = ? LIMIT 1`, [numericReviewId]);
+    const current = existingRows[0];
+    if (!current) {
+      throw new AdminValidationError('Review not found.', 404, 'REVIEW_NOT_FOUND');
+    }
+    await dbPool.execute(`DELETE FROM reviews WHERE id = ?`, [numericReviewId]);
+    await syncProductReviewStatsInMysql(current.product_id);
+    return { deletedId: numericReviewId, productId: current.product_id };
+  }
+
+  const idx = REVIEWS_DB.findIndex(r => Number(r.id) === numericReviewId);
+  if (idx === -1) {
+    throw new AdminValidationError('Review not found.', 404, 'REVIEW_NOT_FOUND');
+  }
+  const [removed] = REVIEWS_DB.splice(idx, 1);
+  return { deletedId: numericReviewId, productId: removed.product_id };
+};
+
+// =======================================================
+// 12. Admin Analytics & Reporting Repository (SQL Aggregations)
+// =======================================================
+const parseStrictIsoDate = (dateStr) => {
+  const clean = String(dateStr || '').trim();
+  const match = clean.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const dt = new Date(year, month - 1, day, 0, 0, 0, 0);
+  if (dt.getFullYear() !== year || dt.getMonth() !== month - 1 || dt.getDate() !== day) {
+    return null;
+  }
+  return dt;
+};
+
+const formatYmd = (date) => {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+};
+
+export const resolveAnalyticsDateWindow = (filters = {}) => {
+  const rawRange = String(filters.range || '30d').trim().toLowerCase();
+  const allowedRanges = ['today', '7d', '30d', 'this_month', 'custom', 'all'];
+  if (!allowedRanges.includes(rawRange)) {
+    throw new AdminValidationError(
+      'Invalid analytics date filter. Allowed values: today, 7d, 30d, this_month, custom, all.',
+      400,
+      'INVALID_ANALYTICS_RANGE'
+    );
+  }
+
+  const now = new Date();
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+  const todayEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+  const monthStart = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+
+  let start = null;
+  let end = null;
+  let label = 'All Time';
+
+  if (rawRange === 'today') {
+    start = new Date(todayStart);
+    end = new Date(todayEnd);
+    label = 'Today';
+  } else if (rawRange === '7d') {
+    start = new Date(todayStart);
+    start.setDate(start.getDate() - 6);
+    end = new Date(todayEnd);
+    label = 'Last 7 Days';
+  } else if (rawRange === '30d') {
+    start = new Date(todayStart);
+    start.setDate(start.getDate() - 29);
+    end = new Date(todayEnd);
+    label = 'Last 30 Days';
+  } else if (rawRange === 'this_month') {
+    start = new Date(monthStart);
+    end = new Date(todayEnd);
+    label = 'This Month';
+  } else if (rawRange === 'custom') {
+    const parsedStart = parseStrictIsoDate(filters.startDate);
+    const parsedEnd = parseStrictIsoDate(filters.endDate);
+    if (!parsedStart || !parsedEnd) {
+      throw new AdminValidationError(
+        'Custom date range requires valid startDate and endDate in YYYY-MM-DD format.',
+        400,
+        'INVALID_DATE_RANGE'
+      );
+    }
+    parsedEnd.setHours(23, 59, 59, 999);
+    if (parsedStart.getTime() > parsedEnd.getTime()) {
+      throw new AdminValidationError('startDate cannot be after endDate.', 400, 'INVALID_DATE_RANGE');
+    }
+    start = parsedStart;
+    end = parsedEnd;
+    label = `${formatYmd(start)} to ${formatYmd(end)}`;
+  }
+
+  return {
+    range: rawRange,
+    label,
+    start,
+    end,
+    startDate: start ? formatYmd(start) : null,
+    endDate: end ? formatYmd(end) : null,
+    todayStart,
+    todayEnd,
+    monthStart
+  };
+};
+
+export const getAdminAnalyticsFromDb = async (filters = {}) => {
+  const windowInfo = resolveAnalyticsDateWindow(filters);
+  const threshold = await getLowStockThresholdFromDb();
+
+  if (await ensureDb()) {
+    const [
+      [globalOrderRows],
+      [customerRows]
+    ] = await Promise.all([
+      dbPool.execute(
+        `SELECT
+           COUNT(*) AS totalOrders,
+           COALESCE(SUM(CASE WHEN order_status != 'CANCELLED' THEN total_amount ELSE 0 END), 0) AS totalRevenue,
+           COALESCE(SUM(CASE WHEN order_status != 'CANCELLED' AND payment_status = 'SUCCESS' THEN total_amount ELSE 0 END), 0) AS paidRevenue,
+           SUM(CASE WHEN created_at >= ? AND created_at <= ? THEN 1 ELSE 0 END) AS todayOrders,
+           SUM(CASE WHEN created_at >= ? AND created_at <= ? THEN 1 ELSE 0 END) AS monthlyOrders,
+           SUM(CASE WHEN order_status = 'PENDING_APPROVAL' THEN 1 ELSE 0 END) AS pendingOrders,
+           SUM(CASE WHEN order_status = 'DELIVERED' THEN 1 ELSE 0 END) AS deliveredOrders,
+           SUM(CASE WHEN order_status = 'CANCELLED' THEN 1 ELSE 0 END) AS cancelledOrders,
+           SUM(CASE WHEN payment_status = 'SUCCESS' THEN 1 ELSE 0 END) AS successfulPayments,
+           SUM(CASE WHEN payment_status = 'FAILED' THEN 1 ELSE 0 END) AS failedPayments,
+           SUM(CASE WHEN payment_method = 'COD' THEN 1 ELSE 0 END) AS codOrders,
+           SUM(CASE WHEN payment_method = 'ONLINE' THEN 1 ELSE 0 END) AS onlineOrders
+         FROM orders`,
+        [windowInfo.todayStart, windowInfo.todayEnd, windowInfo.monthStart, windowInfo.todayEnd]
+      ),
+      dbPool.execute(`SELECT COUNT(*) AS totalCustomers FROM users WHERE role = 'CUSTOMER'`)
+    ]);
+
+    const g = globalOrderRows[0] || {};
+    const c = customerRows[0] || {};
+
+    const hasDateFilter = Boolean(windowInfo.start && windowInfo.end);
+    const dateParams = hasDateFilter ? [windowInfo.start, windowInfo.end] : [];
+    const orderWhereClause = hasDateFilter ? 'WHERE created_at >= ? AND created_at <= ?' : '';
+    const joinedWhereClause = hasDateFilter
+      ? "WHERE o.order_status != 'CANCELLED' AND o.created_at >= ? AND o.created_at <= ?"
+      : "WHERE o.order_status != 'CANCELLED'";
+
+    const [
+      [periodRows],
+      [dailyRows],
+      [bestProductRows],
+      [bestVariantRows],
+      [inventoryRows]
+    ] = await Promise.all([
+      dbPool.execute(
+        `SELECT
+           COUNT(*) AS ordersCount,
+           SUM(CASE WHEN order_status != 'CANCELLED' THEN 1 ELSE 0 END) AS activeOrdersCount,
+           SUM(CASE WHEN order_status = 'PENDING_APPROVAL' THEN 1 ELSE 0 END) AS pendingOrders,
+           SUM(CASE WHEN order_status = 'DELIVERED' THEN 1 ELSE 0 END) AS deliveredOrders,
+           SUM(CASE WHEN order_status = 'CANCELLED' THEN 1 ELSE 0 END) AS cancelledOrders,
+           COALESCE(SUM(CASE WHEN order_status != 'CANCELLED' THEN total_amount ELSE 0 END), 0) AS revenue,
+           COALESCE(SUM(CASE WHEN order_status != 'CANCELLED' AND payment_status = 'SUCCESS' THEN total_amount ELSE 0 END), 0) AS paidRevenue,
+           SUM(CASE WHEN payment_status = 'SUCCESS' THEN 1 ELSE 0 END) AS successfulPayments,
+           SUM(CASE WHEN payment_status = 'FAILED' THEN 1 ELSE 0 END) AS failedPayments,
+           SUM(CASE WHEN payment_method = 'COD' THEN 1 ELSE 0 END) AS codOrders,
+           SUM(CASE WHEN payment_method = 'ONLINE' THEN 1 ELSE 0 END) AS onlineOrders
+         FROM orders
+         ${orderWhereClause}`,
+        dateParams
+      ),
+      dbPool.execute(
+        `SELECT
+           DATE_FORMAT(created_at, '%Y-%m-%d') AS date,
+           COUNT(*) AS ordersCount,
+           COALESCE(SUM(CASE WHEN order_status != 'CANCELLED' THEN total_amount ELSE 0 END), 0) AS revenue,
+           SUM(CASE WHEN order_status = 'DELIVERED' THEN 1 ELSE 0 END) AS deliveredOrders,
+           SUM(CASE WHEN order_status = 'CANCELLED' THEN 1 ELSE 0 END) AS cancelledOrders
+         FROM orders
+         ${orderWhereClause}
+         GROUP BY DATE_FORMAT(created_at, '%Y-%m-%d')
+         ORDER BY date ASC`,
+        dateParams
+      ),
+      dbPool.execute(
+        `SELECT
+           oi.product_id,
+           COALESCE(MAX(p.name), MAX(oi.product_name)) AS productName,
+           COALESCE(MAX(p.category), 'pickles') AS category,
+           COALESCE(SUM(oi.quantity), 0) AS unitsSold,
+           COUNT(DISTINCT oi.order_id) AS orderCount,
+           COALESCE(SUM(oi.total_price), 0) AS revenue
+         FROM order_items oi
+         INNER JOIN orders o ON o.order_id = oi.order_id
+         LEFT JOIN products p ON p.id = oi.product_id
+         ${joinedWhereClause}
+         GROUP BY oi.product_id
+         ORDER BY unitsSold DESC, revenue DESC
+         LIMIT 10`,
+        dateParams
+      ),
+      dbPool.execute(
+        `SELECT
+           oi.product_id,
+           COALESCE(MAX(p.name), MAX(oi.product_name)) AS productName,
+           oi.variant_name AS variantName,
+           MAX(oi.variant_id) AS variantId,
+           COALESCE(SUM(oi.quantity), 0) AS unitsSold,
+           COUNT(DISTINCT oi.order_id) AS orderCount,
+           COALESCE(SUM(oi.total_price), 0) AS revenue,
+           MAX(pv.stock_quantity) AS stockQuantity,
+           MAX(pv.is_active) AS variantActive
+         FROM order_items oi
+         INNER JOIN orders o ON o.order_id = oi.order_id
+         LEFT JOIN products p ON p.id = oi.product_id
+         LEFT JOIN product_variants pv ON pv.id = oi.variant_id
+         ${joinedWhereClause}
+         GROUP BY oi.product_id, oi.variant_name
+         ORDER BY unitsSold DESC, revenue DESC
+         LIMIT 10`,
+        dateParams
+      ),
+      dbPool.execute(
+        `SELECT
+           p.id AS productId,
+           p.name AS productName,
+           p.category,
+           p.is_active AS productActive,
+           pv.id AS variantId,
+           pv.variant_name AS variantName,
+           pv.stock_quantity AS stockQuantity,
+           pv.is_active AS variantActive
+         FROM product_variants pv
+         INNER JOIN products p ON p.id = pv.product_id
+         WHERE pv.stock_quantity <= ? OR pv.is_active = FALSE OR p.is_active = FALSE
+         ORDER BY pv.stock_quantity ASC, p.name ASC`,
+        [threshold]
+      )
+    ]);
+
+    const pSum = periodRows[0] || {};
+    const activeOrdersInRange = Number(pSum.activeOrdersCount || 0);
+    const periodRevenue = Number(Number(pSum.revenue || 0).toFixed(2));
+
+    const lowStockProducts = [];
+    const outOfStockProducts = [];
+    for (const row of inventoryRows) {
+      const qty = Math.max(0, Number(row.stockQuantity || 0));
+      const isProdActive = Boolean(Number(row.productActive));
+      const isVarActive = Boolean(Number(row.variantActive));
+      const status = qty === 0 || !isProdActive || !isVarActive
+        ? 'OUT_OF_STOCK'
+        : computeStockStatus(qty, threshold);
+      const entry = {
+        productId: row.productId,
+        productName: row.productName,
+        category: row.category,
+        variantId: Number(row.variantId),
+        variantName: row.variantName,
+        stock_quantity: qty,
+        stockStatus: status,
+        stockLabel: formatStockLabel(status),
+        is_active: isProdActive && isVarActive
+      };
+      if (status === 'OUT_OF_STOCK') {
+        outOfStockProducts.push(entry);
+      } else if (status === 'LOW_STOCK') {
+        lowStockProducts.push(entry);
+      }
+    }
+
+    return {
+      filter: {
+        range: windowInfo.range,
+        label: windowInfo.label,
+        startDate: windowInfo.startDate,
+        endDate: windowInfo.endDate
+      },
+      dashboardMetrics: {
+        totalOrders: Number(g.totalOrders || 0),
+        totalRevenue: Number(Number(g.totalRevenue || 0).toFixed(2)),
+        paidRevenue: Number(Number(g.paidRevenue || 0).toFixed(2)),
+        todayOrders: Number(g.todayOrders || 0),
+        monthlyOrders: Number(g.monthlyOrders || 0),
+        pendingOrders: Number(g.pendingOrders || 0),
+        deliveredOrders: Number(g.deliveredOrders || 0),
+        cancelledOrders: Number(g.cancelledOrders || 0),
+        successfulPayments: Number(g.successfulPayments || 0),
+        failedPayments: Number(g.failedPayments || 0),
+        codOrders: Number(g.codOrders || 0),
+        onlineOrders: Number(g.onlineOrders || 0),
+        totalCustomers: Number(c.totalCustomers || 0)
+      },
+      salesSummary: {
+        ordersCount: Number(pSum.ordersCount || 0),
+        activeOrdersCount: activeOrdersInRange,
+        pendingOrders: Number(pSum.pendingOrders || 0),
+        deliveredOrders: Number(pSum.deliveredOrders || 0),
+        cancelledOrders: Number(pSum.cancelledOrders || 0),
+        revenue: periodRevenue,
+        paidRevenue: Number(Number(pSum.paidRevenue || 0).toFixed(2)),
+        averageOrderValue: activeOrdersInRange > 0 ? Number((periodRevenue / activeOrdersInRange).toFixed(2)) : 0,
+        successfulPayments: Number(pSum.successfulPayments || 0),
+        failedPayments: Number(pSum.failedPayments || 0),
+        codOrders: Number(pSum.codOrders || 0),
+        onlineOrders: Number(pSum.onlineOrders || 0)
+      },
+      dailySales: dailyRows.map(d => ({
+        date: String(d.date),
+        ordersCount: Number(d.ordersCount || 0),
+        revenue: Number(Number(d.revenue || 0).toFixed(2)),
+        deliveredOrders: Number(d.deliveredOrders || 0),
+        cancelledOrders: Number(d.cancelledOrders || 0)
+      })),
+      productAnalytics: {
+        lowStockThreshold: threshold,
+        bestSellingProducts: bestProductRows.map(r => ({
+          productId: r.product_id,
+          productName: r.productName,
+          category: r.category,
+          unitsSold: Number(r.unitsSold || 0),
+          orderCount: Number(r.orderCount || 0),
+          revenue: Number(Number(r.revenue || 0).toFixed(2))
+        })),
+        bestSellingVariants: bestVariantRows.map(r => ({
+          productId: r.product_id,
+          productName: r.productName,
+          variantId: r.variantId ? Number(r.variantId) : null,
+          variantName: r.variantName,
+          unitsSold: Number(r.unitsSold || 0),
+          orderCount: Number(r.orderCount || 0),
+          revenue: Number(Number(r.revenue || 0).toFixed(2)),
+          stock_quantity: r.stockQuantity !== null && r.stockQuantity !== undefined ? Number(r.stockQuantity) : null
+        })),
+        lowStockProducts,
+        outOfStockProducts
+      }
+    };
+  }
+
+  // In-memory fallback mirroring exact SQL aggregation behavior (zero PII returned)
+  const todayStartMs = windowInfo.todayStart.getTime();
+  const todayEndMs = windowInfo.todayEnd.getTime();
+  const monthStartMs = windowInfo.monthStart.getTime();
+  const hasDateFilter = Boolean(windowInfo.start && windowInfo.end);
+  const filterStartMs = hasDateFilter ? windowInfo.start.getTime() : -Infinity;
+  const filterEndMs = hasDateFilter ? windowInfo.end.getTime() : Infinity;
+
+  let totalRevenue = 0;
+  let paidRevenue = 0;
+  let todayOrders = 0;
+  let monthlyOrders = 0;
+  let pendingOrders = 0;
+  let deliveredOrders = 0;
+  let cancelledOrders = 0;
+  let successfulPayments = 0;
+  let failedPayments = 0;
+  let codOrders = 0;
+  let onlineOrders = 0;
+
+  let periodOrdersCount = 0;
+  let periodActiveOrders = 0;
+  let periodPending = 0;
+  let periodDelivered = 0;
+  let periodCancelled = 0;
+  let periodRevenue = 0;
+  let periodPaidRevenue = 0;
+  let periodSuccessPay = 0;
+  let periodFailPay = 0;
+  let periodCod = 0;
+  let periodOnline = 0;
+
+  const dailyMap = new Map();
+  const productAgg = new Map();
+  const variantAgg = new Map();
+
+  for (const order of ORDERS_DB) {
+    const createdDt = new Date(order.created_at || Date.now());
+    const createdMs = createdDt.getTime();
+    const st = order.order_status || 'PENDING_APPROVAL';
+    const pm = order.payment_method || 'COD';
+    const ps = order.payment_status || 'PENDING';
+    const amt = Number(order.total_amount ?? 0);
+
+    if (createdMs >= todayStartMs && createdMs <= todayEndMs) todayOrders += 1;
+    if (createdMs >= monthStartMs && createdMs <= todayEndMs) monthlyOrders += 1;
+    if (st === 'PENDING_APPROVAL') pendingOrders += 1;
+    if (st === 'DELIVERED') deliveredOrders += 1;
+    if (st === 'CANCELLED') cancelledOrders += 1;
+    else {
+      totalRevenue += amt;
+      if (ps === 'SUCCESS') paidRevenue += amt;
+    }
+    if (ps === 'SUCCESS') successfulPayments += 1;
+    if (ps === 'FAILED') failedPayments += 1;
+    if (pm === 'COD') codOrders += 1;
+    if (pm === 'ONLINE') onlineOrders += 1;
+
+    if (createdMs >= filterStartMs && createdMs <= filterEndMs) {
+      periodOrdersCount += 1;
+      if (st === 'PENDING_APPROVAL') periodPending += 1;
+      if (st === 'DELIVERED') periodDelivered += 1;
+      if (st === 'CANCELLED') periodCancelled += 1;
+      else {
+        periodActiveOrders += 1;
+        periodRevenue += amt;
+        if (ps === 'SUCCESS') periodPaidRevenue += amt;
+      }
+      if (ps === 'SUCCESS') periodSuccessPay += 1;
+      if (ps === 'FAILED') periodFailPay += 1;
+      if (pm === 'COD') periodCod += 1;
+      if (pm === 'ONLINE') periodOnline += 1;
+
+      const dayKey = formatYmd(createdDt);
+      const dayEntry = dailyMap.get(dayKey) || {
+        date: dayKey,
+        ordersCount: 0,
+        revenue: 0,
+        deliveredOrders: 0,
+        cancelledOrders: 0
+      };
+      dayEntry.ordersCount += 1;
+      if (st !== 'CANCELLED') dayEntry.revenue = Number((dayEntry.revenue + amt).toFixed(2));
+      if (st === 'DELIVERED') dayEntry.deliveredOrders += 1;
+      if (st === 'CANCELLED') dayEntry.cancelledOrders += 1;
+      dailyMap.set(dayKey, dayEntry);
+
+      if (st !== 'CANCELLED' && Array.isArray(order.items)) {
+        const seenProductsInOrder = new Set();
+        const seenVariantsInOrder = new Set();
+        for (const item of order.items) {
+          const prodObj = PRODUCTS_DB.find(p => p.id === item.product_id);
+          const qty = Number(item.quantity || 0);
+          const lineRev = Number(item.total_price ?? Number(item.unit_price || 0) * qty);
+
+          const pAgg = productAgg.get(item.product_id) || {
+            productId: item.product_id,
+            productName: prodObj?.name || item.product_name || item.product_id,
+            category: prodObj?.category || 'pickles',
+            unitsSold: 0,
+            orderCount: 0,
+            revenue: 0
+          };
+          pAgg.unitsSold += qty;
+          pAgg.revenue = Number((pAgg.revenue + lineRev).toFixed(2));
+          if (!seenProductsInOrder.has(item.product_id)) {
+            pAgg.orderCount += 1;
+            seenProductsInOrder.add(item.product_id);
+          }
+          productAgg.set(item.product_id, pAgg);
+
+          const varName = item.variant_name || item.weight || '500g';
+          const vKey = `${item.product_id}::${varName}`;
+          const variantsForProd = prodObj ? getInMemoryVariantsForProduct(prodObj, { includeInactive: true }) : [];
+          const matchedVar = variantsForProd.find(v => v.variant_name === varName || Number(v.id) === Number(item.variant_id));
+          const vAgg = variantAgg.get(vKey) || {
+            productId: item.product_id,
+            productName: prodObj?.name || item.product_name || item.product_id,
+            variantId: item.variant_id ? Number(item.variant_id) : (matchedVar?.id ?? null),
+            variantName: varName,
+            unitsSold: 0,
+            orderCount: 0,
+            revenue: 0,
+            stock_quantity: matchedVar ? Number(matchedVar.stock_quantity ?? 0) : null
+          };
+          vAgg.unitsSold += qty;
+          vAgg.revenue = Number((vAgg.revenue + lineRev).toFixed(2));
+          if (!seenVariantsInOrder.has(vKey)) {
+            vAgg.orderCount += 1;
+            seenVariantsInOrder.add(vKey);
+          }
+          variantAgg.set(vKey, vAgg);
+        }
+      }
+    }
+  }
+
+  const lowStockProducts = [];
+  const outOfStockProducts = [];
+  for (const prod of PRODUCTS_DB) {
+    const isProdActive = prod.is_active !== false;
+    const variants = getInMemoryVariantsForProduct(prod, { includeInactive: true });
+    for (const v of variants) {
+      const qty = Math.max(0, Number(v.stock_quantity ?? 0));
+      const isVarActive = v.is_active !== false;
+      const status = qty === 0 || !isProdActive || !isVarActive
+        ? 'OUT_OF_STOCK'
+        : computeStockStatus(qty, threshold);
+      const entry = {
+        productId: prod.id,
+        productName: prod.name,
+        category: prod.category,
+        variantId: Number(v.id),
+        variantName: v.variant_name,
+        stock_quantity: qty,
+        stockStatus: status,
+        stockLabel: formatStockLabel(status),
+        is_active: isProdActive && isVarActive
+      };
+      if (status === 'OUT_OF_STOCK') outOfStockProducts.push(entry);
+      else if (status === 'LOW_STOCK') lowStockProducts.push(entry);
+    }
+  }
+
+  lowStockProducts.sort((a, b) => a.stock_quantity - b.stock_quantity);
+  outOfStockProducts.sort((a, b) => a.productName.localeCompare(b.productName));
+
+  const totalCustomers = USERS_DB.filter(u => (u.role || 'CUSTOMER') === 'CUSTOMER').length;
+  const roundedPeriodRev = Number(periodRevenue.toFixed(2));
+
+  return {
+    filter: {
+      range: windowInfo.range,
+      label: windowInfo.label,
+      startDate: windowInfo.startDate,
+      endDate: windowInfo.endDate
+    },
+    dashboardMetrics: {
+      totalOrders: ORDERS_DB.length,
+      totalRevenue: Number(totalRevenue.toFixed(2)),
+      paidRevenue: Number(paidRevenue.toFixed(2)),
+      todayOrders,
+      monthlyOrders,
+      pendingOrders,
+      deliveredOrders,
+      cancelledOrders,
+      successfulPayments,
+      failedPayments,
+      codOrders,
+      onlineOrders,
+      totalCustomers
+    },
+    salesSummary: {
+      ordersCount: periodOrdersCount,
+      activeOrdersCount: periodActiveOrders,
+      pendingOrders: periodPending,
+      deliveredOrders: periodDelivered,
+      cancelledOrders: periodCancelled,
+      revenue: roundedPeriodRev,
+      paidRevenue: Number(periodPaidRevenue.toFixed(2)),
+      averageOrderValue: periodActiveOrders > 0 ? Number((roundedPeriodRev / periodActiveOrders).toFixed(2)) : 0,
+      successfulPayments: periodSuccessPay,
+      failedPayments: periodFailPay,
+      codOrders: periodCod,
+      onlineOrders: periodOnline
+    },
+    dailySales: Array.from(dailyMap.values()).sort((a, b) => a.date.localeCompare(b.date)),
+    productAnalytics: {
+      lowStockThreshold: threshold,
+      bestSellingProducts: Array.from(productAgg.values())
+        .sort((a, b) => b.unitsSold - a.unitsSold || b.revenue - a.revenue)
+        .slice(0, 10),
+      bestSellingVariants: Array.from(variantAgg.values())
+        .sort((a, b) => b.unitsSold - a.unitsSold || b.revenue - a.revenue)
+        .slice(0, 10),
+      lowStockProducts,
+      outOfStockProducts
+    }
+  };
 };

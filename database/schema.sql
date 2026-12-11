@@ -155,7 +155,9 @@ CREATE TABLE IF NOT EXISTS orders (
     UNIQUE KEY unique_user_idempotency (user_id, idempotency_key),
     INDEX idx_order_user (user_id),
     INDEX idx_order_status (order_status),
-    INDEX idx_order_payment_status (payment_status)
+    INDEX idx_order_payment_status (payment_status),
+    INDEX idx_order_created_at (created_at),
+    INDEX idx_order_payment_method_created (payment_method, created_at)
 );
 
 -- -------------------------------------------------------
@@ -174,7 +176,10 @@ CREATE TABLE IF NOT EXISTS order_items (
     total_price DECIMAL(10, 2) NOT NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (order_id) REFERENCES orders(order_id) ON DELETE CASCADE,
-    FOREIGN KEY (product_id) REFERENCES products(id)
+    FOREIGN KEY (product_id) REFERENCES products(id),
+    INDEX idx_order_items_order (order_id),
+    INDEX idx_order_items_product (product_id),
+    INDEX idx_order_items_variant (variant_id)
 );
 
 -- -------------------------------------------------------
@@ -200,7 +205,8 @@ CREATE TABLE IF NOT EXISTS payments (
     FOREIGN KEY (order_id) REFERENCES orders(order_id) ON DELETE CASCADE,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL,
     INDEX idx_gateway_order (gateway_order_id),
-    INDEX idx_payment_order (order_id)
+    INDEX idx_payment_order (order_id),
+    INDEX idx_payment_status_created (status, created_at)
 );
 
 -- -------------------------------------------------------
@@ -232,3 +238,23 @@ CREATE TABLE IF NOT EXISTS store_settings (
 
 INSERT IGNORE INTO store_settings (setting_key, setting_value)
 VALUES ('low_stock_threshold', '5');
+
+-- -------------------------------------------------------
+-- 13. Reviews & Ratings Table (Verified Buyer Reviews)
+-- -------------------------------------------------------
+CREATE TABLE IF NOT EXISTS reviews (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    user_id INT NOT NULL,
+    product_id VARCHAR(50) NOT NULL,
+    order_id VARCHAR(50) NOT NULL,
+    rating INT NOT NULL CHECK (rating BETWEEN 1 AND 5),
+    review_text TEXT NOT NULL,
+    is_approved BOOLEAN DEFAULT TRUE,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY unique_order_product_review (user_id, product_id, order_id),
+    INDEX idx_reviews_product_approved (product_id, is_approved),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE,
+    FOREIGN KEY (order_id) REFERENCES orders(order_id) ON DELETE CASCADE
+);

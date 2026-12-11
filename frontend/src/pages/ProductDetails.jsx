@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
-import { ShoppingBag, Heart, ShieldCheck, Truck, RotateCcw, Check, Star } from 'lucide-react';
+import { ShoppingBag, Heart, ShieldCheck, Truck, RotateCcw, Check, Star, Edit2, CheckCircle2, AlertCircle } from 'lucide-react';
 import Rating from '../components/Rating';
 import QuantitySelector from '../components/QuantitySelector';
 import ProductGrid from '../components/ProductGrid';
@@ -9,6 +9,7 @@ import api from '../services/api';
 import { useCart } from '../context/CartContext';
 import { useWishlist } from '../context/WishlistContext';
 import { useLanguage } from '../context/LanguageContext';
+import { useAuth } from '../context/AuthContext';
 import '../styles/product-details.css';
 
 const ProductDetails = () => {
@@ -29,6 +30,25 @@ const ProductDetails = () => {
   const { addToCart } = useCart();
   const { toggleWishlist, isInWishlist } = useWishlist();
   const { t, language, getLocalizedProduct } = useLanguage();
+  const { user, token, isAuthenticated } = useAuth();
+
+  const [reviewData, setReviewData] = useState({
+    averageRating: 0,
+    reviewCount: 0,
+    reviews: [],
+    myReviews: [],
+    eligibleOrders: [],
+    canReview: false,
+    hasPurchased: false
+  });
+  const [selectedReviewOrderId, setSelectedReviewOrderId] = useState('');
+  const [reviewRating, setReviewRating] = useState(5);
+  const [reviewText, setReviewText] = useState('');
+  const [reviewSubmitting, setReviewSubmitting] = useState(false);
+  const [reviewFeedback, setReviewFeedback] = useState(null);
+  const [editingReviewId, setEditingReviewId] = useState(null);
+  const [editRating, setEditRating] = useState(5);
+  const [editReviewText, setEditReviewText] = useState('');
 
   useEffect(() => {
     let cancelled = false;
@@ -70,6 +90,111 @@ const ProductDetails = () => {
       cancelled = true;
     };
   }, [id]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setReviewFeedback(null);
+    setEditingReviewId(null);
+
+    const fetchReviews = async () => {
+      const res = await api.getProductReviews(id, token);
+      if (cancelled) return;
+      if (res && res.success) {
+        setReviewData({
+          averageRating: Number(res.averageRating || 0),
+          reviewCount: Number(res.reviewCount || 0),
+          reviews: Array.isArray(res.reviews) ? res.reviews : [],
+          myReviews: Array.isArray(res.myReviews) ? res.myReviews : [],
+          eligibleOrders: Array.isArray(res.eligibleOrders) ? res.eligibleOrders : [],
+          canReview: Boolean(res.canReview),
+          hasPurchased: Boolean(res.hasPurchased)
+        });
+        if (Array.isArray(res.eligibleOrders) && res.eligibleOrders.length > 0) {
+          setSelectedReviewOrderId(res.eligibleOrders[0].order_id);
+        } else {
+          setSelectedReviewOrderId('');
+        }
+      }
+    };
+
+    fetchReviews();
+    return () => {
+      cancelled = true;
+    };
+  }, [id, token]);
+
+  const handleSubmitReview = async (e) => {
+    e.preventDefault();
+    if (reviewSubmitting) return;
+    setReviewFeedback(null);
+    setReviewSubmitting(true);
+    const res = await api.submitProductReview(
+      {
+        productId: product.id,
+        orderId: selectedReviewOrderId || undefined,
+        rating: reviewRating,
+        reviewText
+      },
+      token
+    );
+    setReviewSubmitting(false);
+    if (res && res.success) {
+      if (res.summary) {
+        setReviewData({
+          averageRating: Number(res.summary.averageRating || 0),
+          reviewCount: Number(res.summary.reviewCount || 0),
+          reviews: Array.isArray(res.summary.reviews) ? res.summary.reviews : [],
+          myReviews: Array.isArray(res.summary.myReviews) ? res.summary.myReviews : [],
+          eligibleOrders: Array.isArray(res.summary.eligibleOrders) ? res.summary.eligibleOrders : [],
+          canReview: Boolean(res.summary.canReview),
+          hasPurchased: Boolean(res.summary.hasPurchased)
+        });
+        setSelectedReviewOrderId(res.summary.eligibleOrders?.[0]?.order_id || '');
+      }
+      setReviewText('');
+      setReviewRating(5);
+      setReviewFeedback({ type: 'success', message: res.message || 'Review submitted!' });
+    } else {
+      setReviewFeedback({ type: 'error', message: res?.message || 'Unable to submit review.' });
+    }
+  };
+
+  const startEditReview = (rev) => {
+    setReviewFeedback(null);
+    setEditingReviewId(rev.id);
+    setEditRating(Number(rev.rating || 5));
+    setEditReviewText(rev.review_text || '');
+  };
+
+  const handleSaveEditReview = async (e, reviewId) => {
+    e.preventDefault();
+    if (reviewSubmitting) return;
+    setReviewFeedback(null);
+    setReviewSubmitting(true);
+    const res = await api.updateMyReview(
+      reviewId,
+      { rating: editRating, reviewText: editReviewText },
+      token
+    );
+    setReviewSubmitting(false);
+    if (res && res.success) {
+      setEditingReviewId(null);
+      if (res.summary) {
+        setReviewData({
+          averageRating: Number(res.summary.averageRating || 0),
+          reviewCount: Number(res.summary.reviewCount || 0),
+          reviews: Array.isArray(res.summary.reviews) ? res.summary.reviews : [],
+          myReviews: Array.isArray(res.summary.myReviews) ? res.summary.myReviews : [],
+          eligibleOrders: Array.isArray(res.summary.eligibleOrders) ? res.summary.eligibleOrders : [],
+          canReview: Boolean(res.summary.canReview),
+          hasPurchased: Boolean(res.summary.hasPurchased)
+        });
+      }
+      setReviewFeedback({ type: 'success', message: res.message || 'Review updated!' });
+    } else {
+      setReviewFeedback({ type: 'error', message: res?.message || 'Unable to update review.' });
+    }
+  };
 
   const localizedProduct = getLocalizedProduct(product);
 
@@ -226,7 +351,7 @@ const ProductDetails = () => {
 
             <h1 className="details-title">{localizedProduct.name}</h1>
 
-            <Rating rating={localizedProduct.rating} reviewsCount={localizedProduct.reviewsCount} />
+            <Rating rating={reviewData.averageRating} reviewsCount={reviewData.reviewCount} />
 
             <div className="details-price-row">
               <span className="details-price">₹{calculatedPrice}</span>
@@ -351,7 +476,7 @@ const ProductDetails = () => {
               {t('productDetails.tabStorage')}
             </button>
             <button className={`tab-btn ${activeTab === 'reviews' ? 'active' : ''}`} onClick={() => setActiveTab('reviews')}>
-              {t('productDetails.tabReviews')} ({localizedProduct.reviews?.length || 0})
+              {t('productDetails.tabReviews')} ({reviewData.reviewCount})
             </button>
           </div>
 
@@ -380,19 +505,305 @@ const ProductDetails = () => {
             )}
 
             {activeTab === 'reviews' && (
-              <div>
-                {localizedProduct.reviews && localizedProduct.reviews.length > 0 ? (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                    {localizedProduct.reviews.map(r => (
-                      <div key={r.id} style={{ background: 'var(--cream)', padding: '16px 20px', borderRadius: 'var(--border-radius-sm)' }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '6px' }}>
-                          <span style={{ fontWeight: 700, color: 'var(--dark-brown)' }}>{r.user}</span>
-                          <span style={{ fontSize: '0.8rem', color: '#888' }}>{r.date}</span>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+                {/* Overall Rating Summary */}
+                <div style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '16px',
+                  background: 'var(--cream)',
+                  padding: '18px 22px',
+                  borderRadius: 'var(--border-radius-sm)',
+                  border: '1px solid #eadfce'
+                }}>
+                  <div>
+                    <div style={{ fontSize: '0.82rem', fontWeight: 700, color: '#776a5c', textTransform: 'uppercase' }}>
+                      {t('productDetails.averageRating')}
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginTop: '4px' }}>
+                      <span style={{ fontSize: '2rem', fontWeight: 800, color: 'var(--dark-brown)' }}>
+                        {Number(reviewData.averageRating || 0).toFixed(1)}
+                      </span>
+                      <div>
+                        <Rating rating={reviewData.averageRating} />
+                        <div style={{ fontSize: '0.82rem', color: '#6b5e50', marginTop: '2px' }}>
+                          {t('productDetails.basedOn')} <strong>{reviewData.reviewCount}</strong> {t('productDetails.reviewsLabel')}
                         </div>
-                        <Rating rating={r.rating} />
-                        <p style={{ marginTop: '8px', fontSize: '0.95rem' }}>{r.comment}</p>
                       </div>
-                    ))}
+                    </div>
+                  </div>
+                </div>
+
+                {reviewFeedback && (
+                  <div
+                    role="alert"
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '8px',
+                      padding: '12px 16px',
+                      borderRadius: 'var(--border-radius-sm)',
+                      background: reviewFeedback.type === 'error' ? '#fef2f2' : '#f0fdf4',
+                      color: reviewFeedback.type === 'error' ? '#991b1b' : '#166534',
+                      border: `1px solid ${reviewFeedback.type === 'error' ? '#fecaca' : '#bbf7d0'}`,
+                      fontWeight: 600,
+                      fontSize: '0.9rem'
+                    }}
+                  >
+                    {reviewFeedback.type === 'error' ? <AlertCircle size={18} /> : <CheckCircle2 size={18} />}
+                    {reviewFeedback.message}
+                  </div>
+                )}
+
+                {/* Write Review Box */}
+                {isAuthenticated && reviewData.canReview ? (
+                  <form
+                    onSubmit={handleSubmitReview}
+                    style={{
+                      background: '#fffdf9',
+                      border: '1px solid #e6d7c3',
+                      borderRadius: 'var(--border-radius-sm)',
+                      padding: '20px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '14px'
+                    }}
+                  >
+                    <h4 style={{ margin: 0, fontFamily: 'var(--font-heading)', color: 'var(--dark-brown)' }}>
+                      {t('productDetails.writeReviewTitle')}
+                    </h4>
+
+                    {reviewData.eligibleOrders.length > 0 && (
+                      <div>
+                        <label style={{ display: 'block', fontWeight: 600, fontSize: '0.85rem', marginBottom: '6px' }}>
+                          {t('productDetails.selectOrderLabel')}
+                        </label>
+                        <select
+                          value={selectedReviewOrderId}
+                          onChange={(e) => setSelectedReviewOrderId(e.target.value)}
+                          style={{
+                            width: '100%',
+                            maxWidth: '320px',
+                            padding: '8px 12px',
+                            borderRadius: '8px',
+                            border: '1px solid #d5c5b0',
+                            background: '#fff'
+                          }}
+                        >
+                          {reviewData.eligibleOrders.map(ord => (
+                            <option key={ord.order_id} value={ord.order_id}>
+                              {ord.order_id} ({ord.order_status})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+
+                    <div>
+                      <span style={{ display: 'block', fontWeight: 600, fontSize: '0.85rem', marginBottom: '6px' }}>
+                        {t('productDetails.yourRatingLabel')}
+                      </span>
+                      <div style={{ display: 'flex', gap: '6px' }}>
+                        {[1, 2, 3, 4, 5].map((starVal) => (
+                          <button
+                            key={starVal}
+                            type="button"
+                            aria-label={`Rate ${starVal} stars`}
+                            onClick={() => setReviewRating(starVal)}
+                            style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '2px' }}
+                          >
+                            <Star
+                              size={24}
+                              fill={starVal <= reviewRating ? '#E5A523' : 'none'}
+                              color={starVal <= reviewRating ? '#E5A523' : '#ccc'}
+                            />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div>
+                      <label style={{ display: 'block', fontWeight: 600, fontSize: '0.85rem', marginBottom: '6px' }}>
+                        {t('productDetails.yourReviewLabel')}
+                      </label>
+                      <textarea
+                        rows={3}
+                        required
+                        minLength={3}
+                        maxLength={2000}
+                        placeholder={t('productDetails.reviewPlaceholder')}
+                        value={reviewText}
+                        onChange={(e) => setReviewText(e.target.value)}
+                        style={{
+                          width: '100%',
+                          padding: '10px 12px',
+                          borderRadius: '8px',
+                          border: '1px solid #d5c5b0',
+                          fontFamily: 'inherit',
+                          resize: 'vertical'
+                        }}
+                      />
+                    </div>
+
+                    <div>
+                      <button
+                        type="submit"
+                        disabled={reviewSubmitting}
+                        className="btn-primary-gradient"
+                        style={{ padding: '10px 22px' }}
+                      >
+                        {reviewSubmitting ? '...' : t('productDetails.submitReviewBtn')}
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <div style={{
+                    background: '#f8f5ef',
+                    border: '1px solid #e6dccd',
+                    padding: '14px 18px',
+                    borderRadius: 'var(--border-radius-sm)',
+                    fontSize: '0.9rem',
+                    color: '#5f5346'
+                  }}>
+                    {!isAuthenticated ? (
+                      <>
+                        {t('productDetails.loginToReviewNote')}{' '}
+                        <Link to="/login" style={{ color: 'var(--crimson-red)', fontWeight: 700 }}>
+                          {t('nav.login')}
+                        </Link>
+                      </>
+                    ) : reviewData.hasPurchased ? (
+                      t('productDetails.alreadyReviewedNote')
+                    ) : (
+                      t('productDetails.purchaseRequiredNote')
+                    )}
+                  </div>
+                )}
+
+                {/* Author's own hidden reviews (so buyer can still view/edit if hidden) */}
+                {reviewData.myReviews.filter(mr => !mr.is_approved).map(r => (
+                  <div
+                    key={`hidden-${r.id}`}
+                    style={{
+                      background: '#fff7ed',
+                      border: '1px solid #fed7aa',
+                      padding: '16px 20px',
+                      borderRadius: 'var(--border-radius-sm)'
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                        <span style={{ fontWeight: 700, color: 'var(--dark-brown)' }}>{r.customer_name}</span>
+                        <span style={{ fontSize: '0.75rem', fontWeight: 700, padding: '2px 8px', borderRadius: '999px', background: '#ffedd5', color: '#9a3412' }}>
+                          {t('productDetails.hiddenByAdminNote')}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => startEditReview(r)}
+                        style={{ background: 'none', border: 'none', color: 'var(--crimson-red)', fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '4px' }}
+                      >
+                        <Edit2 size={14} /> {t('productDetails.editBtn')}
+                      </button>
+                    </div>
+                    {editingReviewId === r.id ? (
+                      <form onSubmit={(e) => handleSaveEditReview(e, r.id)} style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '10px' }}>
+                        <div style={{ display: 'flex', gap: '6px' }}>
+                          {[1, 2, 3, 4, 5].map((starVal) => (
+                            <button key={starVal} type="button" onClick={() => setEditRating(starVal)} style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '2px' }}>
+                              <Star size={20} fill={starVal <= editRating ? '#E5A523' : 'none'} color={starVal <= editRating ? '#E5A523' : '#ccc'} />
+                            </button>
+                          ))}
+                        </div>
+                        <textarea rows={3} required minLength={3} maxLength={2000} value={editReviewText} onChange={(e) => setEditReviewText(e.target.value)} style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid #d5c5b0' }} />
+                        <div style={{ display: 'flex', gap: '8px' }}>
+                          <button type="submit" disabled={reviewSubmitting} className="btn-primary-gradient" style={{ padding: '8px 16px' }}>{t('productDetails.saveReviewBtn')}</button>
+                          <button type="button" onClick={() => setEditingReviewId(null)} style={{ padding: '8px 14px', borderRadius: '8px', border: '1px solid #ccc', background: '#fff', cursor: 'pointer' }}>{t('productDetails.cancelEditBtn')}</button>
+                        </div>
+                      </form>
+                    ) : (
+                      <>
+                        <Rating rating={r.rating} />
+                        <p style={{ marginTop: '8px', fontSize: '0.95rem' }}>{r.review_text}</p>
+                      </>
+                    )}
+                  </div>
+                ))}
+
+                {/* Approved Reviews List */}
+                {reviewData.reviews.length > 0 ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                    {reviewData.reviews.map(r => {
+                      const isOwner = Boolean(user && Number(r.user_id) === Number(user.id));
+                      const isEdited = r.updated_at && r.created_at && String(r.updated_at) !== String(r.created_at);
+                      return (
+                        <div key={r.id} style={{ background: 'var(--cream)', padding: '16px 20px', borderRadius: 'var(--border-radius-sm)' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '6px' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                              <span style={{ fontWeight: 700, color: 'var(--dark-brown)' }}>{r.customer_name}</span>
+                              <span style={{ fontSize: '0.74rem', fontWeight: 700, color: '#166534', background: '#f0fdf4', border: '1px solid #bbf7d0', padding: '2px 8px', borderRadius: '999px' }}>
+                                ✓ {t('productDetails.verifiedBuyer')}
+                              </span>
+                            </div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                              <span style={{ fontSize: '0.8rem', color: '#888' }}>
+                                {r.created_at ? new Date(r.created_at).toLocaleDateString() : ''}
+                                {isEdited ? ` (${t('productDetails.editedTag')})` : ''}
+                              </span>
+                              {isOwner && editingReviewId !== r.id && (
+                                <button
+                                  type="button"
+                                  onClick={() => startEditReview(r)}
+                                  style={{ background: 'none', border: 'none', color: 'var(--crimson-red)', fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '4px', fontSize: '0.84rem' }}
+                                >
+                                  <Edit2 size={14} /> {t('productDetails.editBtn')}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          {editingReviewId === r.id ? (
+                            <form onSubmit={(e) => handleSaveEditReview(e, r.id)} style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '10px' }}>
+                              <div style={{ display: 'flex', gap: '6px' }}>
+                                {[1, 2, 3, 4, 5].map((starVal) => (
+                                  <button key={starVal} type="button" onClick={() => setEditRating(starVal)} style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '2px' }}>
+                                    <Star size={20} fill={starVal <= editRating ? '#E5A523' : 'none'} color={starVal <= editRating ? '#E5A523' : '#ccc'} />
+                                  </button>
+                                ))}
+                              </div>
+                              <textarea
+                                rows={3}
+                                required
+                                minLength={3}
+                                maxLength={2000}
+                                value={editReviewText}
+                                onChange={(e) => setEditReviewText(e.target.value)}
+                                style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid #d5c5b0', fontFamily: 'inherit' }}
+                              />
+                              <div style={{ display: 'flex', gap: '8px' }}>
+                                <button type="submit" disabled={reviewSubmitting} className="btn-primary-gradient" style={{ padding: '8px 16px' }}>
+                                  {t('productDetails.saveReviewBtn')}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingReviewId(null)}
+                                  style={{ padding: '8px 14px', borderRadius: '8px', border: '1px solid #ccc', background: '#fff', cursor: 'pointer' }}
+                                >
+                                  {t('productDetails.cancelEditBtn')}
+                                </button>
+                              </div>
+                            </form>
+                          ) : (
+                            <>
+                              <Rating rating={r.rating} />
+                              <p style={{ marginTop: '8px', fontSize: '0.95rem' }}>{r.review_text}</p>
+                            </>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 ) : (
                   <p>{t('productDetails.noReviews')}</p>

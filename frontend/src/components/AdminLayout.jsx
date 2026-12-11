@@ -2,11 +2,13 @@ import React, { useState } from 'react';
 import { NavLink, Link, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard,
+  BarChart3,
   Package,
   ShoppingBag,
   Users,
   CreditCard,
   Truck,
+  Star,
   LogOut,
   Menu,
   X,
@@ -17,11 +19,13 @@ import { useAuth } from '../context/AuthContext';
 
 const ADMIN_NAV_ITEMS = [
   { to: '/admin/dashboard', label: 'Dashboard', icon: LayoutDashboard },
+  { to: '/admin/analytics', label: 'Analytics & Reports', icon: BarChart3 },
   { to: '/admin/products', label: 'Products & Variants', icon: Package },
   { to: '/admin/orders', label: 'Orders', icon: ShoppingBag },
   { to: '/admin/customers', label: 'Customers', icon: Users },
   { to: '/admin/payments', label: 'Payments', icon: CreditCard },
-  { to: '/admin/delivery', label: 'Delivery Zones', icon: Truck }
+  { to: '/admin/delivery', label: 'Delivery Zones', icon: Truck },
+  { to: '/admin/reviews', label: 'Reviews', icon: Star }
 ];
 
 const AdminLayout = ({ title, subtitle, actions, children }) => {
