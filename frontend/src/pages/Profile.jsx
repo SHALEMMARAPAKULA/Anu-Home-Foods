@@ -245,7 +245,7 @@ const Profile = () => {
                   name="phone"
                   className="form-input"
                   style={{ paddingLeft: '40px' }}
-                  placeholder="e.g. 9876543210"
+                  placeholder="e.g. 7816041108"
                   value={formData.phone}
                   onChange={handleInputChange}
                 />

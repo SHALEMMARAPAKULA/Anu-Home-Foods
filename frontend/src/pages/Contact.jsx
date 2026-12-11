@@ -101,7 +101,7 @@ const Contact = () => {
                     type="email"
                     required
                     className="form-input"
-                    placeholder="ramesh@example.com"
+                    placeholder="shalem@example.com"
                     value={formData.email}
                     onChange={(e) => setFormData({ ...formData, email: e.target.value })}
                   />
@@ -112,7 +112,7 @@ const Contact = () => {
                   <input
                     type="tel"
                     className="form-input"
-                    placeholder="9876543210"
+                    placeholder="7816041108"
                     value={formData.phone}
                     onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
                   />

@@ -131,7 +131,7 @@ const Register = () => {
                 required
                 className="form-input"
                 style={{ paddingLeft: '40px' }}
-                placeholder="ramesh@example.com"
+                placeholder="shalem@example.com"
                 value={formData.email}
                 onChange={handleInputChange}
               />
@@ -148,7 +148,7 @@ const Register = () => {
                 required
                 className="form-input"
                 style={{ paddingLeft: '40px' }}
-                placeholder="9876543210"
+                placeholder="7816041108"
                 value={formData.phone}
                 onChange={handleInputChange}
               />
