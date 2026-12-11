@@ -108,6 +108,7 @@ export const AuthProvider = ({ children }) => {
     <AuthContext.Provider value={{
       user,
       token,
+      isAuthenticated: Boolean(user && token),
       loading,
       login,
       register,

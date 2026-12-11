@@ -35,3 +35,42 @@ export const authRateLimiter = (req, res, next) => {
 
   next();
 };
+
+const apiRateLimitMap = new Map();
+
+export const apiRateLimiter = (req, res, next) => {
+  if (process.env.DISABLE_RATE_LIMIT === 'true') {
+    return next();
+  }
+  if (req.originalUrl && req.originalUrl.startsWith('/api/payments/webhook')) {
+    return next();
+  }
+
+  const forwarded = req.headers['x-forwarded-for'];
+  const forwardedIp = typeof forwarded === 'string' ? forwarded.split(',')[0].trim() : null;
+  const ip = req.ip || forwardedIp || req.socket?.remoteAddress || '127.0.0.1';
+  const now = Date.now();
+  const windowMs = 15 * 60 * 1000;
+  const maxRequests = 300;
+
+  if (apiRateLimitMap.size > 1000) {
+    for (const [key, list] of apiRateLimitMap.entries()) {
+      const fresh = list.filter(t => now - t < windowMs);
+      if (fresh.length === 0) apiRateLimitMap.delete(key);
+      else apiRateLimitMap.set(key, fresh);
+    }
+  }
+
+  const timestamps = (apiRateLimitMap.get(ip) || []).filter(t => now - t < windowMs);
+  timestamps.push(now);
+  apiRateLimitMap.set(ip, timestamps);
+
+  if (timestamps.length > maxRequests) {
+    return res.status(429).json({
+      success: false,
+      message: 'Rate limit exceeded. Please slow down and try again shortly.'
+    });
+  }
+
+  next();
+};
