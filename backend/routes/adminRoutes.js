@@ -28,7 +28,11 @@ import {
   getAdminInventory,
   updateAdminInventorySettings,
   adjustAdminInventoryStock,
-  deactivateOutOfStockVariants
+  deactivateOutOfStockVariants,
+  getAdminReviews,
+  toggleAdminReviewStatus,
+  deleteAdminReview,
+  getAdminAnalytics
 } from '../controllers/adminController.js';
 
 const router = express.Router();
@@ -69,5 +73,13 @@ router.get('/inventory', getAdminInventory);
 router.put('/inventory/settings', updateAdminInventorySettings);
 router.patch('/inventory/variants/:variantId', adjustAdminInventoryStock);
 router.post('/inventory/deactivate-out-of-stock', deactivateOutOfStockVariants);
+
+// Reviews & Ratings Moderation
+router.get('/reviews', getAdminReviews);
+router.patch('/reviews/:reviewId/status', toggleAdminReviewStatus);
+router.delete('/reviews/:reviewId', deleteAdminReview);
+
+// Analytics & Reports
+router.get('/analytics', getAdminAnalytics);
 
 export default router;

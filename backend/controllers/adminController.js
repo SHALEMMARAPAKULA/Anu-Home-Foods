@@ -29,7 +29,11 @@ import {
   updateLowStockThresholdInDb,
   getAdminInventoryOverviewFromDb,
   adminAdjustVariantStockInDb,
-  adminDeactivateOutOfStockVariantsInDb
+  adminDeactivateOutOfStockVariantsInDb,
+  adminGetAllReviewsFromDb,
+  adminSetReviewApprovalInDb,
+  adminDeleteReviewInDb,
+  getAdminAnalyticsFromDb
 } from '../config/db.js';
 
 const handleAdminError = (res, err, fallbackMessage) => {
@@ -365,5 +369,65 @@ export const deactivateOutOfStockVariants = async (req, res) => {
     });
   } catch (err) {
     return handleAdminError(res, err, 'Failed to deactivate out-of-stock variants.');
+  }
+};
+
+// ------------------ REVIEW MODERATION MANAGEMENT ------------------
+export const getAdminReviews = async (req, res) => {
+  try {
+    const data = await adminGetAllReviewsFromDb();
+    return res.json({
+      success: true,
+      ...data
+    });
+  } catch (err) {
+    return handleAdminError(res, err, 'Failed to load reviews for moderation.');
+  }
+};
+
+export const toggleAdminReviewStatus = async (req, res) => {
+  try {
+    if (req.body?.is_approved === undefined) {
+      throw new AdminValidationError('is_approved boolean field is required.', 400, 'INVALID_REVIEW_STATUS');
+    }
+    const updated = await adminSetReviewApprovalInDb(req.params.reviewId, Boolean(req.body.is_approved));
+    const overview = await adminGetAllReviewsFromDb();
+    return res.json({
+      success: true,
+      message: updated.is_approved ? 'Review approved and visible on storefront.' : 'Review hidden from storefront.',
+      data: updated,
+      stats: overview.stats
+    });
+  } catch (err) {
+    return handleAdminError(res, err, 'Failed to update review visibility.');
+  }
+};
+
+export const deleteAdminReview = async (req, res) => {
+  try {
+    const removed = await adminDeleteReviewInDb(req.params.reviewId);
+    const overview = await adminGetAllReviewsFromDb();
+    return res.json({
+      success: true,
+      message: 'Review removed permanently.',
+      removed,
+      stats: overview.stats
+    });
+  } catch (err) {
+    return handleAdminError(res, err, 'Failed to delete review.');
+  }
+};
+
+// ------------------ ANALYTICS & REPORTING ------------------
+export const getAdminAnalytics = async (req, res) => {
+  try {
+    const { range, startDate, endDate } = req.query || {};
+    const analytics = await getAdminAnalyticsFromDb({ range, startDate, endDate });
+    return res.json({
+      success: true,
+      ...analytics
+    });
+  } catch (err) {
+    return handleAdminError(res, err, 'Failed to load store analytics.');
   }
 };

@@ -773,7 +773,100 @@ export const api = {
   adjustAdminVariantStock: (variantId, payload, token) =>
     api.adminRequest(`/inventory/variants/${variantId}`, { method: 'PATCH', body: payload }, token),
   deactivateOutOfStockVariants: (productId = null, token = null) =>
-    api.adminRequest('/inventory/deactivate-out-of-stock', { method: 'POST', body: { productId } }, token)
+    api.adminRequest('/inventory/deactivate-out-of-stock', { method: 'POST', body: { productId } }, token),
+
+  // -------------------------------------------------------
+  // VERIFIED PRODUCT REVIEWS & RATINGS API METHODS
+  // -------------------------------------------------------
+  getProductReviews: async (productId, token = null) => {
+    try {
+      const authToken = token || localStorage.getItem('anu_foods_token');
+      const headers = authToken ? getAuthHeaders(authToken) : { 'Content-Type': 'application/json' };
+      const res = await fetchWithTimeout(`${API_BASE_URL}/reviews/product/${encodeURIComponent(productId)}`, {
+        method: 'GET',
+        headers
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return {
+          success: false,
+          status: res.status,
+          code: data.code,
+          message: data.message || 'Failed to load reviews.'
+        };
+      }
+      return data;
+    } catch {
+      return { success: false, offline: true, reviews: [], averageRating: 0, reviewCount: 0 };
+    }
+  },
+
+  submitProductReview: async ({ productId, orderId, rating, reviewText }, token = null) => {
+    try {
+      const authToken = token || localStorage.getItem('anu_foods_token');
+      const res = await fetchWithTimeout(`${API_BASE_URL}/reviews`, {
+        method: 'POST',
+        headers: getAuthHeaders(authToken),
+        body: JSON.stringify({ productId, orderId, rating, reviewText })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return {
+          success: false,
+          status: res.status,
+          code: data.code,
+          message: data.message || 'Failed to submit review.'
+        };
+      }
+      return data;
+    } catch {
+      return { success: false, offline: true, message: 'Cannot connect to review server.' };
+    }
+  },
+
+  updateMyReview: async (reviewId, { rating, reviewText }, token = null) => {
+    try {
+      const authToken = token || localStorage.getItem('anu_foods_token');
+      const res = await fetchWithTimeout(`${API_BASE_URL}/reviews/${encodeURIComponent(reviewId)}`, {
+        method: 'PUT',
+        headers: getAuthHeaders(authToken),
+        body: JSON.stringify({ rating, reviewText })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return {
+          success: false,
+          status: res.status,
+          code: data.code,
+          message: data.message || 'Failed to update review.'
+        };
+      }
+      return data;
+    } catch {
+      return { success: false, offline: true, message: 'Cannot connect to review server.' };
+    }
+  },
+
+  getAdminReviews: (token) => api.adminRequest('/reviews', { method: 'GET' }, token),
+  toggleAdminReviewStatus: (reviewId, isApproved, token) =>
+    api.adminRequest(`/reviews/${encodeURIComponent(reviewId)}/status`, {
+      method: 'PATCH',
+      body: { is_approved: Boolean(isApproved) }
+    }, token),
+  deleteAdminReview: (reviewId, token) =>
+    api.adminRequest(`/reviews/${encodeURIComponent(reviewId)}`, { method: 'DELETE' }, token),
+
+  // -------------------------------------------------------
+  // ADMIN ANALYTICS & REPORTING API METHODS
+  // -------------------------------------------------------
+  getAdminAnalytics: (params = {}, token = null) => {
+    const query = new URLSearchParams();
+    if (params.range) query.set('range', params.range);
+    if (params.startDate) query.set('startDate', params.startDate);
+    if (params.endDate) query.set('endDate', params.endDate);
+    const qs = query.toString();
+    return api.adminRequest(`/analytics${qs ? `?${qs}` : ''}`, { method: 'GET' }, token);
+  }
 };
 
 export default api;
